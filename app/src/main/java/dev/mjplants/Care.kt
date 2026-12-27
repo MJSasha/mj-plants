@@ -11,18 +11,18 @@ import java.util.UUID
 data class Species(
     val id: String,
     val name: String,
-    val latin: String,
-    val aliases: String,
-    val lightGroup: String,
-    val light: String,
-    val water: String,
-    val tip: String,
-    val source: String,
-    val days: Int,
-    val picture: Int,
+    val latin: String = "",
+    val aliases: String = "",
+    val lightGroup: String = "",
+    val light: String = "",
+    val water: String = "",
+    val tip: String = "",
+    val days: Int? = null,
+    val photoUrl: String? = null,
+    val complete: Boolean = false,
 ) {
     private val keywords = "$name $latin $aliases".normalize()
-    fun matches(query: String, group: String) =
+    fun matches(query: String, group: String = "") =
         (group.isEmpty() || group == lightGroup) && query.trim().normalize().split(" ").all(keywords::contains)
 }
 

@@ -22,31 +22,12 @@ import java.util.UUID
 
 open class PlantsApp : Application() {
     open val store: GardenStore by lazy { GardenStore(this) }
-    val catalog by lazy { loadCatalog(this) }
+    open val directory by lazy { PlantDirectory(File(cacheDir, "plant-api")) }
+    open val translateGuide = true
+    val botanicalArt by lazy { loadArtwork() }
 }
 
 private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
-
-fun loadCatalog(context: Context): Map<String, Species> {
-    val json = context.assets.open("plants.json").bufferedReader().use { it.readText() }
-    val pictures = listOf(
-        R.drawable.monstera_deliciosa, R.drawable.ficus_elastica, R.drawable.epipremnum_aureum,
-        R.drawable.dracaena_trifasciata, R.drawable.zamioculcas_zamiifolia, R.drawable.aloe_vera,
-        R.drawable.crassula_ovata, R.drawable.chlorophytum_comosum, R.drawable.spathiphyllum,
-        R.drawable.phalaenopsis, R.drawable.pilea_peperomioides, R.drawable.nephrolepis_exaltata,
-        R.drawable.ficus_lyrata, R.drawable.maranta_leuconeura, R.drawable.tradescantia_zebrina,
-        R.drawable.anthurium_andraeanum,
-    ).associateBy(context.resources::getResourceEntryName)
-    return JSONArray(json).objects().associate { item ->
-        val id = item.getString("id")
-        val picture = pictures.getValue(id)
-        id to Species(
-            id, item.getString("name"), item.getString("latin"), item.getString("aliases"),
-            item.getString("lightGroup"), item.getString("light"), item.getString("water"),
-            item.getString("tip"), item.getString("source"), item.getInt("days"), picture,
-        )
-    }
-}
 
 internal fun Garden.encode(): String = JSONObject().apply {
     put("schema", 1)

@@ -35,8 +35,8 @@ fun Details(vm: GardenModel, plant: Plant, species: Species?) {
         Gap(12)
         MjAction("Проверить грунт", { vm.open("soil/${plant.id}") }, Modifier.fillMaxWidth(), icon = Icons.Outlined.WaterDrop)
         Gap(12)
-        if (species != null) {
-            ListRow("Как ухаживать", "Свет, полив и совет", { vm.open("article/${species.id}") }) {
+        if (plant.speciesId != null) {
+            ListRow("Как ухаживать", "Свет, полив и совет", { vm.open("article/${plant.speciesId}") }) {
                 Icon(Icons.AutoMirrored.Outlined.MenuBook, null, tint = palette.primary)
             }
         }
@@ -59,7 +59,7 @@ fun CarePage(vm: GardenModel, plant: Plant, species: Species?, soil: Boolean) {
             plant.lastWaterText().takeIf { soil }).joinToString(" · ").ifEmpty { null })
         if (soil) {
             Section("Грунт просох?")
-            Text(species?.water ?: "Сверьтесь с требованиями вашего растения. Если грунт ещё влажный, перенесите проверку.",
+            Text(species?.water?.takeIf { it.isNotBlank() } ?: "Сверьтесь с требованиями вашего растения. Если грунт ещё влажный, перенесите проверку.",
                 color = palette.onSurfaceVariant)
         } else {
             Gap(24)
@@ -97,7 +97,7 @@ fun History(vm: GardenModel, plant: Plant) {
             }
             Gap(18)
             ListRow(plant.name, plant.place) {
-                Portrait(vm.catalog[plant.speciesId], plant.photo, Modifier.size(80.dp))
+                Portrait(vm.profile(plant), plant.photo, Modifier.size(80.dp))
             }
             if (plant.history.isEmpty()) {
                 Section("Записей пока нет")

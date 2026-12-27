@@ -32,6 +32,11 @@
         <meta-data android:name="dev.mjbase.updates.REPOSITORY" android:value="MJSasha/mj-plants"/>
         <meta-data android:name="dev.mjbase.updates.ASSET" android:value="MJPlants.apk"/>
         <meta-data android:name="dev.mjbase.updates.CHANNEL" android:value="stable"/>
+        <provider android:name=".CameraPhotoProvider"
+            android:authorities="${applicationId}.plantphoto" android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/photo_paths"/>
+        </provider>
         <provider android:name="dev.mjbase.ui.updates.MjUpdateFileProvider"
             android:authorities="${applicationId}.mj-updates" android:exported="false"
             android:grantUriPermissions="true">

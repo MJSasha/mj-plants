@@ -28,9 +28,9 @@ import java.time.LocalDate
 @Composable
 fun PlantEditor(vm: GardenModel, original: Plant?, species: Species?) {
     val creating = original == null
-    var name by rememberSaveable { mutableStateOf(original?.name ?: species?.name.orEmpty()) }
+    var name by rememberSaveable { mutableStateOf((original?.name ?: species?.name ?: vm.choice?.title).orEmpty().take(80)) }
     var place by rememberSaveable { mutableStateOf(original?.place.orEmpty()) }
-    var photo by rememberSaveable { mutableStateOf(original?.photo) }
+    var photo by rememberSaveable { mutableStateOf(if (creating) vm.scan.photo else original.photo) }
     var days by rememberSaveable { mutableStateOf((original?.days ?: species?.days ?: 7).toString()) }
     var check by rememberSaveable { mutableStateOf(original?.check ?: vm.today) }
     var feedEnabled by rememberSaveable { mutableStateOf(original?.feed != null) }

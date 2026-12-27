@@ -12,6 +12,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.runner.AndroidJUnitRunner
 import dev.mjbase.ui.MjDefaults
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -24,6 +25,20 @@ import java.time.LocalDateTime
 class TestApplication : PlantsApp() {
     // A test run must never replace a personal collection or cancel the user's real alarm.
     override val store by lazy { GardenStore(this, AtomicFile(File(cacheDir, "test-garden.json"))) { _, _ -> } }
+    override val translateGuide = false
+    override val directory by lazy { PlantDirectory(File(cacheDir, "test-directory"), ::exampleResponse) }
+}
+
+private fun exampleResponse(url: String): String {
+    if ("q=nothing" in url) return """{"content":[],"totalPages":0}"""
+    if ("inaturalist.org" in url) return """{"results":[{"name":"Aloe vera","preferred_common_name":"Алоэ вера"}]}"""
+    val aloe = "aloe" in url
+    val id = if (aloe) "aloe_vera" else "monstera_deliciosa"
+    val name = if (aloe) "Алоэ вера" else "Монстера"
+    val item = """{"id":"species_$id","domain":"tree","title":"$name","summary":"Example",
+        "attributes":{"careProfile":{"wateringIntervalDays":{"min":7,"max":12}},
+        "environmentProfile":{"idealLux":{"min":7000,"max":14500}}}}"""
+    return if ("/catalog?" in url) """{"content":[$item],"totalPages":1}""" else item
 }
 
 class TestRunner : AndroidJUnitRunner() {
@@ -95,10 +110,86 @@ class PlantsTest {
         }
     }
 
+    @Test fun cameraRejectsEmptyFramesAndDiscardsAbandonedPhoto() {
+        launch()
+        icon("Справочник")
+        click("Определить по фото")
+        lateinit var scan: PhotoScan
+        activity.onActivity { scan = androidx.lifecycle.ViewModelProvider(it)[GardenModel::class.java].scan }
+        val image = android.graphics.Bitmap.createBitmap(256, 256, android.graphics.Bitmap.Config.ARGB_8888)
+        image.eraseColor(android.graphics.Color.BLACK)
+        activity.onActivity {
+            val uri = scan.startCamera()
+            app.contentResolver.openOutputStream(uri)!!.use {
+                image.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it)
+            }
+            scan.finishCamera(true)
+        }
+        await(hasText("Мало деталей", substring = true))
+        val copy = File(app.cacheDir, checkNotNull(scan.photo))
+        assertTrue(copy.exists())
+        assertNull(scan.prediction)
+        icon("Назад")
+        compose.waitUntil(5000) { !copy.exists() }
+        assertNull(scan.photo)
+        assertTrue(app.store.read().plants.isEmpty())
+    }
+
+    @Test fun searchCanWidenToWholeGenusAndReturnToOriginalSpecies() {
+        launch()
+        icon("Справочник")
+        click("Определить по фото")
+        activity.onActivity {
+            androidx.lifecycle.ViewModelProvider(it)[GardenModel::class.java].open("match/37")
+        }
+        click("Все виды рода Monstera")
+        compose.onNode(hasSetTextAction()).assertTextContains("Monstera")
+        click("Найти Monstera deliciosa")
+        compose.onNode(hasSetTextAction()).assertTextContains("Monstera deliciosa")
+        icon("Назад")
+        await(hasText("Снимите одно растение"))
+        assertTrue(app.store.read().plants.isEmpty())
+    }
+
+    @Test fun modelRunsLocallyAndUserConfirmsBeforeSaving() {
+        launch(Garden(prompted = true))
+        click("Добавить растение")
+        click("Определить по фото")
+        lateinit var scan: PhotoScan
+        activity.onActivity {
+            scan = androidx.lifecycle.ViewModelProvider(it)[GardenModel::class.java].scan
+            val uri = scan.startCamera()
+            app.contentResolver.openOutputStream(uri)!!.use { output ->
+                app.resources.openRawResource(R.drawable.monstera_deliciosa).use { input -> input.copyTo(output) }
+            }
+            scan.finishCamera(true)
+        }
+        compose.waitUntil(30_000) { !scan.busy }
+        assertNull(scan.error)
+        val first = plantLabels[checkNotNull(scan.prediction).choices.first()]
+        val file = checkNotNull(scan.photo)
+        activity.recreate()
+        if (scan.prediction?.uncertain == true) click("Показать возможные совпадения")
+        click(first.title)
+        await(hasText("Добавить без справочника"))
+        compose.onNode(hasSetTextAction()).assertTextContains(first.query)
+        click("Добавить без справочника")
+        compose.onNodeWithTag("name").assertTextContains(first.title)
+        assertTrue(app.store.read().plants.isEmpty())
+        save()
+        await(hasContentDescription("Изменить растение"))
+        val plant = app.store.read().plants.single()
+        assertEquals(first.title, plant.name)
+        assertNull(plant.speciesId)
+        assertEquals(file, plant.photo)
+        assertTrue(File(app.filesDir, file).isFile)
+        assertFalse(File(app.cacheDir, file).exists())
+        assertNull(scan.photo)
+        app.store.update { Garden() }
+    }
+
     @Test fun catalogAndPersistence() {
-        val catalog = app.catalog
-        assertEquals(16, catalog.size)
-        assertTrue(catalog.values.all { it.picture > 0 && it.source.startsWith("https://") })
+        assertFalse(app.assets.list("").orEmpty().contains("plants.json"))
         val plant = Plant(name = "Фикус", speciesId = "ficus_elastica", place = "Кухня",
             feed = LocalDate.now()).record(ResultKind.Water, LocalDateTime.now())
         val state = Garden(listOf(plant), Theme.Dark, reminders = true, prompted = true)
@@ -112,10 +203,85 @@ class PlantsTest {
         assertEquals(state, scheduled)
     }
 
+    @Test fun exactBotanicalIdComesBeforeAnAmbiguousTitle() = runBlocking {
+        val folder = File(app.cacheDir, "exact-" + System.nanoTime())
+        val api = PlantDirectory(folder, {
+            """{"content":[
+                {"id":"species_aloe","domain":"tree","title":"Aloe Vera"},
+                {"id":"species_aloe_vera","domain":"tree","title":"True Aloe"}
+            ],"totalPages":1}"""
+        })
+        assertEquals("aloe_vera", api.search("Aloe vera").data.items.first().id)
+    }
+
+    @Test fun russianSearchUsesScientificNameAndCachesResults() = runBlocking {
+        val folder = File(app.cacheDir, "queries-" + System.nanoTime())
+        val urls = mutableListOf<String>()
+        val api = PlantDirectory(folder, { urls.add(it); exampleResponse(it) })
+        val page = api.search("Алоэ").data
+        assertEquals("aloe_vera", page.items.single().id)
+        assertEquals("Алоэ вера", page.items.single().name)
+        assertTrue(urls.first().startsWith("https://api.inaturalist.org/v1/taxa?"))
+        assertTrue(urls.last().contains("q=aloe%20vera"))
+        assertEquals(page, api.search(" алоэ ").data)
+        assertEquals(2, urls.size)
+        api.search("aloe vera", page = 1)
+        assertTrue(urls.last().contains("page=1"))
+    }
+
+    @Test fun expiredDetailSurvivesErrorsAndRefreshNeverChangesGarden() = runBlocking {
+        val folder = File(app.cacheDir, "profiles-" + System.nanoTime())
+        val id = "monstera_deliciosa"
+        val plant = Plant(name = "Личная", speciesId = id, days = 4)
+        app.store.update { it.save(plant) }
+        var response = exampleResponse(id)
+        val api = PlantDirectory(folder, { response })
+        val first = api.detail(id).data
+        assertEquals(7, first.days)
+        assertTrue(first.light.contains("7000–14500"))
+        assertEquals(first, api.recent().single())
+        response = exampleResponse("aloe")
+        val expired = PlantDirectory(folder, { response }, { System.currentTimeMillis() + 25 * 3600000L })
+        assertEquals(DirectoryResult(first, true), expired.detail(id))
+        response = "<html>503</html>"
+        assertEquals(DirectoryResult(first, true), expired.detail(id))
+        val offline = PlantDirectory(folder, { throw java.io.IOException("offline") })
+        assertEquals(DirectoryResult(first, true), offline.detail(id, force = true))
+        response = exampleResponse(id).replace("\"min\":7,", "\"min\":9,")
+        assertEquals(9, expired.detail(id).data.days)
+        assertEquals(plant, app.store.read().plants.single())
+    }
+
+    @Test fun invalidIntervalsAndUntrustedImagesAreIgnored() {
+        val entry = org.json.JSONObject(exampleResponse("aloe"))
+        entry.put("thumbnailUrl", "https://example.org/private.webp")
+        entry.getJSONObject("attributes").getJSONObject("careProfile")
+            .getJSONObject("wateringIntervalDays").put("min", 25)
+        val plant = entry.profile("aloe_vera")
+        assertNull(plant.days)
+        assertNull(plant.photoUrl)
+        assertTrue(plant.water.isEmpty())
+    }
+
+    @Test fun russianTitleIsRestoredFromCachedApiResponses() = runBlocking {
+        val folder = File(app.cacheDir, "names-" + System.nanoTime())
+        val api = PlantDirectory(folder, { url ->
+            if ("inaturalist.org" in url) exampleResponse(url)
+            else """{"id":"species_aloe_vera","domain":"tree","title":"True Aloe",
+                "attributes":{"scientificName":"Aloe vera"},"summary":"Example"}"""
+        })
+        api.detail("aloe_vera")
+        assertEquals("Алоэ вера", api.localName("Aloe vera"))
+        val offline = PlantDirectory(folder, { error("Unexpected network request") })
+        assertEquals("Алоэ вера", offline.recent().single().name)
+    }
+
     @Test fun firstPlantDampUndoWaterAndHistory() {
         launch()
         click("Добавить растение")
         click("Монстера")
+        await(hasText("Добавить в сад"))
+        compose.onNodeWithText("Добавить в сад").performScrollTo().performClick()
         compose.onNodeWithTag("place").performTextInput("Гостиная")
         save()
         click("Позже")
@@ -207,7 +373,7 @@ class PlantsTest {
         await(hasContentDescription("К настройкам"))
         icon("К настройкам")
         click("О справочнике")
-        await(hasText("NC State Extension"))
+        await(hasText("TreeMax"))
     }
 
     @Test fun foodPostponementDoesNotChangeWatering() {

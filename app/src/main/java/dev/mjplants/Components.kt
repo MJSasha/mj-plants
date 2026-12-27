@@ -1,5 +1,6 @@
 package dev.mjplants
 
+import android.content.Context
 import android.view.ContextThemeWrapper
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -125,21 +126,34 @@ fun Page(
     }
 }
 
+// Decorative artwork remains available for plants saved before online lookup.
+internal fun Context.loadArtwork(): Map<String, Int> = listOf(
+    R.drawable.monstera_deliciosa, R.drawable.ficus_elastica, R.drawable.epipremnum_aureum,
+    R.drawable.dracaena_trifasciata, R.drawable.zamioculcas_zamiifolia, R.drawable.aloe_vera,
+    R.drawable.crassula_ovata, R.drawable.chlorophytum_comosum, R.drawable.spathiphyllum,
+    R.drawable.phalaenopsis, R.drawable.pilea_peperomioides, R.drawable.nephrolepis_exaltata,
+    R.drawable.ficus_lyrata, R.drawable.maranta_leuconeura, R.drawable.tradescantia_zebrina,
+    R.drawable.anthurium_andraeanum,
+).associateBy(resources::getResourceEntryName)
+
 @Composable
 fun Portrait(species: Species?, photo: String?, modifier: Modifier, pending: Boolean = false) {
     val ctx = LocalContext.current
-    if (!photo.isNullOrBlank()) {
-        AsyncImage(
-            model = File(if (pending) ctx.cacheDir else ctx.filesDir, photo),
-            contentDescription = null, modifier = modifier.clip(shapes.large),
-            contentScale = ContentScale.Crop,
-            error = species?.let { painterResource(it.picture) },
+    val artwork = (ctx.applicationContext as PlantsApp).botanicalArt
+    val local = artwork[species?.id]?.let { painterResource(it) }
+    val remote = species?.photoUrl
+    val model = if (!photo.isNullOrBlank()) File(if (pending) ctx.cacheDir else ctx.filesDir, photo) else remote
+    when {
+        model != null -> AsyncImage(
+            model = model, contentDescription = null, modifier = modifier.clip(shapes.large),
+            contentScale = ContentScale.Crop, placeholder = local,
+            error = local ?: androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Outlined.Spa),
         )
-    } else if (species != null) {
-        Image(painterResource(species.picture), null, modifier, contentScale = ContentScale.Fit)
-    } else {
-        Box(modifier.clip(shapes.large).background(palette.primaryContainer), contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.Spa, null, Modifier.fillMaxSize(.6f), tint = palette.primary)
+        local != null -> Image(local, null, modifier, contentScale = ContentScale.Fit)
+        else -> Box(modifier.clip(shapes.large).background(palette.primaryContainer), contentAlignment = Alignment.Center) {
+            if (species != null && species.name.isNotBlank()) {
+                Text(species.name.take(1).uppercase(), style = type.headlineLarge, color = palette.onPrimaryContainer)
+            } else Icon(Icons.Outlined.Spa, null, Modifier.fillMaxSize(.6f), tint = palette.primary)
         }
     }
 }
@@ -156,8 +170,10 @@ fun ListRow(
         leading()
         Column(Modifier.weight(1f).padding(vertical = 14.dp)) {
             Text(title, style = type.titleMedium)
-            Gap(4)
-            Text(subtitle, color = palette.onSurfaceVariant, style = type.bodyMedium)
+            if (subtitle.isNotBlank()) {
+                Gap(4)
+                Text(subtitle, color = palette.onSurfaceVariant, style = type.bodyMedium)
+            }
         }
         if (trailing != null) Icon(trailing, null, tint = tint)
     }

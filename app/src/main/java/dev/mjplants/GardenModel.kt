@@ -3,6 +3,7 @@ package dev.mjplants
 import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
@@ -19,8 +20,32 @@ data class Notice(val text: String, val undo: (() -> Unit)? = null)
 
 class GardenModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     private val app = application as PlantsApp
+    internal val scan = PhotoScan(app, saved, viewModelScope)
+    internal val choice: PlantLabel?
+        get() = stack.lastOrNull { it.startsWith("match/") }?.substringAfter('/')
+            ?.toIntOrNull()?.let(plantLabels::getOrNull)
     val updates = MjUpdateManager(app, viewModelScope)
-    val catalog get() = app.catalog
+    val directory get() = app.directory
+    val catalog = mutableStateMapOf<String, Species>()
+    val translator by lazy { GuideTranslator(app.translateGuide) }
+
+    override fun onCleared() {
+        translator.close()
+    }
+
+    fun profile(plant: Plant): Species? = plant.speciesId?.let { id ->
+        catalog[id] ?: Species(id, plant.name)
+    }
+
+    fun rememberSpecies(item: Species) {
+        val previous = catalog[item.id]
+        if (previous?.complete == true && !item.complete) {
+            if (item.name.any { it in 'А'..'я' }) catalog[item.id] = previous.copy(name = item.name)
+            return
+        }
+        val local = previous?.name?.takeIf { name -> name.any { it in 'А'..'я' || it == 'ё' } }
+        catalog[item.id] = if (local == null) item else item.copy(name = local)
+    }
     var garden by mutableStateOf<Garden?>(null)
         private set
     var loadingFailed by mutableStateOf(false)
@@ -34,6 +59,7 @@ class GardenModel(application: Application, private val saved: SavedStateHandle)
     var stack: List<String>
         get() = routes
         private set(value) {
+            if ("identify" in routes && "identify" !in value) scan.clear()
             routes = value
             saved["routes"] = ArrayList(value)
         }
@@ -45,13 +71,11 @@ class GardenModel(application: Application, private val saved: SavedStateHandle)
         loadingFailed = false
         viewModelScope.launch {
             try {
-                garden = withContext(Dispatchers.IO) {
-                    app.catalog
-                    app.store.open()
-                }
+                garden = withContext(Dispatchers.IO) { app.store.open() }
             } catch (e: Exception) {
                 loadingFailed = true
             }
+            directory.recent().forEach { if (catalog[it.id]?.complete != true) rememberSpecies(it) }
         }
     }
 

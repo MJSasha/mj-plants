@@ -48,7 +48,7 @@ private fun FirstPlant(onAdd: () -> Unit) {
             Gap(if (compact) 20 else 32)
             Text("Добавьте первое растение", style = type.headlineLarge)
             Gap(if (compact) 12 else 16)
-            Text("Выберите вид из справочника или добавьте растение вручную. Напоминания можно включить после добавления.",
+            Text("Определите растение по фото, найдите в справочнике или добавьте вручную.",
                 style = type.bodyLarge, color = palette.onSurfaceVariant)
             Gap(if (compact) 20 else 28)
             MjAction("Добавить растение", onAdd, Modifier.fillMaxWidth(), icon = Icons.Outlined.Add)
@@ -134,7 +134,7 @@ private fun TaskRow(vm: GardenModel, task: Task, due: Boolean) {
             else -> Icons.Outlined.FilterVintage
         },
         tint = if (!due) palette.onSurfaceVariant else if (soil) palette.tertiary else palette.primary,
-    ) { Portrait(vm.catalog[plant.speciesId], plant.photo, Modifier.size(64.dp)) }
+    ) { Portrait(vm.profile(plant), plant.photo, Modifier.size(64.dp)) }
 }
 
 @Composable
@@ -177,7 +177,7 @@ fun GardenPage(vm: GardenModel, garden: Garden) {
         items(list, key = { it.id }) { plant ->
             MjCard({ vm.open("plant/${plant.id}") }, Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
-                    Portrait(vm.catalog[plant.speciesId], plant.photo, Modifier.fillMaxWidth().height(152.dp))
+                    Portrait(vm.profile(plant), plant.photo, Modifier.fillMaxWidth().height(152.dp))
                     Gap(8)
                     Text(plant.name, style = type.titleMedium)
                     if (plant.place.isNotBlank()) Text(plant.place, style = type.bodyMedium, color = palette.onSurfaceVariant)

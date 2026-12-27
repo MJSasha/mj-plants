@@ -13,6 +13,9 @@ val releaseVersion = Properties().apply {
 android {
     namespace = "dev.mjplants"
     compileSdk = 36
+    androidResources.noCompress += "onnx"
+    // Compress ML Kit's native libraries in the universal, directly installed APK.
+    packaging.jniLibs.useLegacyPackaging = true
     bundle.language.enableSplit = false
     defaultConfig {
         applicationId = "dev.mjplants"
@@ -47,6 +50,10 @@ dependencies {
     implementation(libs.mj.ui)
     implementation(libs.mj.foundation)
     implementation(libs.coil)
+    implementation(libs.onnx)
+    implementation(libs.translate)
+    implementation(libs.tasks)
+    implementation(libs.okhttp)
     implementation(libs.lifecycle)
     implementation(libs.activity)
     implementation(libs.icons)

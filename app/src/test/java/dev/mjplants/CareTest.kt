@@ -48,7 +48,7 @@ class CareTest {
     }
 
     @Test fun lookupHandlesAliasesAndRussianSpelling() {
-        val item = Species("id", "Алоэ", "Aloe vera", "столетник, пёстрое", "sun", "", "", "", "", 10, 1)
+        val item = Species("id", "Алоэ", "Aloe vera", "столетник, пёстрое", "sun")
         assertTrue(item.matches("  VERA aloe ", "sun"))
         assertTrue(item.matches("пестрое", ""))
         assertTrue(item.matches("столет", ""))

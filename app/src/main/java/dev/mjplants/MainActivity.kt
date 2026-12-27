@@ -115,6 +115,10 @@ private fun Plants(vm: GardenModel, garden: Garden, ready: Boolean) {
     }
     val state = rememberSaveableStateHolder()
     val stack = vm.stack
+    // Drop forms and recognition searches that disappeared when a save replaced the entire stack.
+    DisposableEffect(stack) {
+        onDispose { stack.drop(1).filterNot { it in vm.stack }.forEach(state::removeState) }
+    }
     val route = vm.route
     val atRoot = stack.size == 1
     val keyboard = LocalSoftwareKeyboardController.current
@@ -130,23 +134,31 @@ private fun Plants(vm: GardenModel, garden: Garden, ready: Boolean) {
             val fullWidth = wide && route in listOf("guide", "garden")
             MjBoundedPane(maxWidth = if (fullWidth) 1340.dp else 640.dp) {
                 state.SaveableStateProvider(route) {
-                    DisposableEffect(route) {
-                        onDispose { if (route !in vm.stack && !atRoot) state.removeState(route) }
-                    }
                     val tail = route.substringAfter('/', "")
                     val plant = garden.plants.find { it.id == tail }
                     val kind = route.substringBefore('/')
-                    val species = vm.catalog[plant?.speciesId ?: tail]
+                    val species = if (plant != null) vm.profile(plant) else vm.catalog[tail]
+                    val speciesId = plant?.speciesId
+                    if (speciesId != null && (kind == "plant" || kind == "soil")) {
+                        LaunchedEffect(speciesId) {
+                            try {
+                                vm.rememberSpecies(vm.directory.detail(speciesId).data)
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (_: Exception) { /* Personal records work even without a profile. */ }
+                        }
+                    }
                     Box(Modifier.fillMaxSize().then(if (atRoot) Modifier else Modifier.mjScreenEntrance(route))) {
                         when (kind) {
                             "today" -> Today(vm, garden)
                             "garden" -> GardenPage(vm, garden)
                             "guide", "choose" -> Catalog(vm, kind == "choose", fullWidth)
+                            "identify" -> Identify(vm)
+                            "match" -> Catalog(vm, choose = true, wide = false, match = vm.choice)
                             "settings" -> Settings(vm, garden)
                             "updates" -> MjUpdatesPage(vm.updates, vm::back, "К настройкам")
                             "sources" -> Sources(vm)
-                            "article" -> if (species != null) Article(vm, species)
-                            "new" -> PlantEditor(vm, null, species)
+                            "article" -> Article(vm, tail)
+                            "new" -> PlantEditor(vm, null, species ?: tail.takeIf { it.isNotBlank() }?.let { Species(it, "") })
                             else -> if (plant == null) LaunchedEffect(route) { vm.root("garden") }
                             else when (kind) {
                                 "edit" -> PlantEditor(vm, plant, species)
