@@ -1,160 +1,113 @@
 name: Android
 
-"on":
+# Adapted from vendor/mj-base/templates/github-actions/android.yml. This app needs
+# checkout with submodules and runs emulator tests and signing independently.
+on:
   pull_request:
+    paths-ignore: ['docs/**', 'design/**', '*.md', '.agents/**', '.codex/**']
   push:
     branches: [main]
+    paths-ignore: ['docs/**', 'design/**', '*.md', '.agents/**', '.codex/**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: android-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'dry-run' || 'ci' }}
+  cancel-in-progress: true
 
 jobs:
-  check:
-    name: Catalog, lint, unit and Android tests
-    outputs:
-      tag: ${{ steps.release.outputs.tag }}
+  build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: true
-          fetch-depth: 0
-      - name: Identify a new release version on main
-        id: release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'MJSasha/mj-plants'
-        run: |
-          set -euo pipefail
-          version=$(sed -n 's/^versionName=//p' version.properties)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if ! git show-ref --verify --quiet "refs/tags/v$version"; then
-            echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          fi
+      - uses: ./.github/actions/android
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' || github.event_name != 'push' }}
       - run: python3 scripts/check-catalog.py
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
-      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
-      - name: Build and check
-        run: ./gradlew --build-cache :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug
-      - name: Enable KVM on the disposable runner
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Android 16
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        with:
-          api-level: 36
-          target: google_apis
-          arch: x86_64
-          profile: pixel_2
-          disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
-          script: ./gradlew :app:connectedDebugAndroidTest
-      - name: Save reports and debug APK
+      - name: Unit tests, lint and debug APK
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --build-cache --no-daemon --stacktrace
+      - name: Check unsigned release on pull requests
+        if: github.event_name == 'pull_request'
+        run: ./gradlew :app:assembleRelease --build-cache --no-daemon --stacktrace
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: android-checks
+          name: mjplants-apks-and-reports
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/**/*.apk
             app/build/reports/
-            app/build/outputs/androidTest-results/
           retention-days: 7
+          compression-level: 0
+          overwrite: true
 
-  sign:
-    name: Sign and verify stable APK
-    needs: check
-    if: needs.check.outputs.tag != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'MJSasha/mj-plants'
+  runtime:
+    uses: ./.github/workflows/android-runtime.yml
+
+  prepare-release:
+    if: github.repository == 'MJSasha/mj-plants' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: true
-          fetch-depth: 0
-      - run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: true
-      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
-      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
-      - name: Build with the MJ Plants release key
+      - uses: ./.github/actions/android
+      - name: Sign with the existing MJ Plants certificate
+        if: github.ref == 'refs/heads/main'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: |
-          set -euo pipefail
-          : "${ANDROID_KEYSTORE_BASE64:?Missing Android keystore}"
-          : "${ANDROID_KEYSTORE_PASSWORD:?Missing Android password}"
-          umask 077
-          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/mjplants.p12"
-          trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
-          unset ANDROID_KEYSTORE_BASE64
-          export ANDROID_KEY_ALIAS=mjplants ANDROID_KEY_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
-          ./gradlew --no-daemon :app:assembleRelease
-      - run: python3 scripts/package-release.py
-      - name: Prepare release notes from the changelog
-        env:
-          RELEASE_TAG: ${{ needs.check.outputs.tag }}
-        run: |
-          set -euo pipefail
-          test "v$(jq -er .versionName dist/release/update.json)" = "$RELEASE_TAG"
-          awk -v heading="## ${RELEASE_TAG#v}" '/^## / { if (copy) exit; copy = ($0 == heading); next } copy' CHANGELOG.md > dist/release/NOTES.md
-          test -s dist/release/NOTES.md
-          echo "Скачайте **MJPlants.apk** или откройте **Настройки → Обновления** в приложении." >> dist/release/NOTES.md
+        run: bash scripts/prepare-release.sh
+      - name: Dry run with a disposable certificate
+        if: github.ref != 'refs/heads/main'
+        run: bash scripts/prepare-release.sh --local-test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: signed-release
+          name: mjplants-release-${{ github.sha }}
           path: dist/release/
           if-no-files-found: error
+          compression-level: 0
           retention-days: 7
+          overwrite: true
 
-  publish:
-    name: Publish verified APK
-    needs: [check, sign]
+  publish-release:
+    needs: [build, runtime, prepare-release]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: signed-release
-      - env:
+          name: mjplants-release-${{ github.sha }}
+          path: dist/release
+      - name: Verify and publish prepared assets
+        env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.check.outputs.tag }}
-        run: |
-          set -euo pipefail
-          sha256sum --check SHA256SUMS.txt
-          test "v$(jq -er .versionName update.json)" = "$RELEASE_TAG"
-          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          gh api "repos/$GH_REPO/git/matching-refs/tags/$RELEASE_TAG" |
-            jq -e --arg ref "refs/tags/$RELEASE_TAG" 'all(.[]; .ref != $ref)'
-          latest=$(gh release list --exclude-drafts --exclude-pre-releases --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
-          if [[ -n "$latest" ]]; then
-            gh release download "$latest" --pattern update.json --dir previous
-            jq -e --slurpfile old previous/update.json '
-              def version: .versionName | split(".") | map(tonumber);
-              .versionCode > $old[0].versionCode and (version > ($old[0] | version))
-            ' update.json
-          fi
-          gh release create "$RELEASE_TAG" MJPlants.apk update.json SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --latest --title "MJ Plants ${RELEASE_TAG#v}" --notes-file NOTES.md
+        run: bash scripts/publish-release.sh
+
+  verify-dry-run:
+    needs: [build, runtime, prepare-release]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mjplants-release-${{ github.sha }}
+          path: dist/release
+      - run: bash scripts/publish-release.sh --dry-run
