@@ -23,7 +23,7 @@ class GardenModel(application: Application, private val saved: SavedStateHandle)
     internal val scan = PhotoScan(app, saved, viewModelScope)
     internal val choice: PlantLabel?
         get() = stack.lastOrNull { it.startsWith("match/") }?.substringAfter('/')
-            ?.toIntOrNull()?.let(plantLabels::getOrNull)
+            ?.toIntOrNull()?.let { scan.prediction?.choices?.getOrNull(it) }
     val updates = MjUpdateManager(app, viewModelScope)
     val directory get() = app.directory
     val catalog = mutableStateMapOf<String, Species>()

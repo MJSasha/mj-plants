@@ -1,91 +1,107 @@
 package dev.mjplants
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import androidx.core.graphics.scale
-import ai.onnxruntime.OnnxTensor
-import ai.onnxruntime.OrtEnvironment
-import ai.onnxruntime.OrtSession
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.asRequestBody
+import org.json.JSONObject
 import java.io.File
-import java.nio.FloatBuffer
-import java.nio.channels.FileChannel
-import kotlin.math.exp
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
-internal data class Prediction(val choices: List<Int>, val uncertain: Boolean)
+internal const val PLANTNET_KEY_URL = "https://my.plantnet.org/settings/api-key"
 
-// Preserve only plausible alternatives. A classifier always produces a winner, even outside its domain.
-internal fun rankPlants(logits: FloatArray): Prediction {
-    require(logits.size == plantLabels.size && logits.all { it.isFinite() })
-    val max = logits.max()
-    val weights = logits.map { exp((it - max).toDouble()) }
-    val total = weights.sum()
-    val ranked = weights.indices.sortedByDescending { weights[it] }.distinctBy { plantLabels[it].query }
-    val choices = ranked.take(3).filter { it == ranked.first() || weights[it] / total >= 0.03 }
-    val uncertain = 1 / total < 0.4 || weights[ranked[1]] > 0.8
-    return Prediction(choices, uncertain)
+internal data class PlantLabel(val title: String, val query: String, val score: Double)
+internal data class Prediction(val choices: List<PlantLabel>) {
+    val uncertain get() = choices.first().score < 0.4 ||
+        (choices.getOrNull(1)?.score ?: 0.0) > choices.first().score * 0.8
 }
 
-private const val SIDE = 224
-private const val AREA = SIDE * SIDE
-private val inferenceLock = Mutex()
+internal enum class ScanIssue(val message: String) {
+    Key("Pl@ntNet не принял ключ. Проверьте его в личном кабинете или укажите новый."),
+    Limit("Достигнут лимит Pl@ntNet. Повторите позже или добавьте растение вручную."),
+    NoMatch("Pl@ntNet не нашёл растение. Снимите листья крупнее при дневном свете."),
+    Image("Pl@ntNet не смог обработать снимок. Выберите другое фото."),
+    Network("Нет связи с Pl@ntNet. Проверьте интернет и повторите попытку."),
+    Service("Pl@ntNet временно недоступен. Повторите попытку позже."),
+}
+internal class ScanFailure(val issue: ScanIssue) : IOException()
 
-// The input is an oriented, size-limited copy made by importPhoto. Crop the same central
-// square as resizing the short edge to 256 and taking 224 pixels, without an extra resize.
-private fun input(bitmap: Bitmap): FloatBuffer? {
-    val edge = minOf(bitmap.width, bitmap.height) * SIDE / 256
-    if (edge < 80) return null
-    val crop = Bitmap.createBitmap(bitmap, (bitmap.width - edge) / 2, (bitmap.height - edge) / 2, edge, edge)
-    val scaled = crop.scale(SIDE, SIDE)
-    val pixels = IntArray(AREA)
-    scaled.getPixels(pixels, 0, SIDE, 0, 0, SIDE, SIDE)
-    if (scaled !== crop) scaled.recycle()
-    if (crop !== bitmap) crop.recycle()
-    val values = FloatArray(3 * AREA)
-    var sum = 0.0
-    var squares = 0.0
-    for ((i, color) in pixels.withIndex()) {
-        val r = color shr 16 and 255
-        val g = color shr 8 and 255
-        val b = color and 255
-        val light = (r + 2 * g + b) / 4.0
-        sum += light
-        squares += light * light
-        values[i] = (r / 255f - .485f) / .229f
-        values[i + AREA] = (g / 255f - .456f) / .224f
-        values[i + AREA * 2] = (b / 255f - .406f) / .225f
-    }
-    // A nearly uniform or badly exposed frame should prompt a retake.
-    val mean = sum / AREA
-    if (mean !in 12.0..246.0 || squares / AREA - mean * mean < 64.0) return null
-    return FloatBuffer.wrap(values)
+internal fun issueForStatus(code: Int): ScanIssue? = when (code) {
+    200 -> null
+    401, 403 -> ScanIssue.Key
+    404 -> ScanIssue.NoMatch
+    400, 413, 415, 422 -> ScanIssue.Image
+    429 -> ScanIssue.Limit
+    else -> ScanIssue.Service
 }
 
-internal suspend fun identifyPlant(context: Context, photo: File): Prediction? = withContext(Dispatchers.Default) {
-    inferenceLock.withLock {
-        val bitmap = checkNotNull(BitmapFactory.decodeFile(photo.path))
-        val pixels = try { input(bitmap) } finally { bitmap.recycle() }
-        if (pixels == null) return@withLock null
-        val model = context.assets.openFd("models/verdant-110.onnx").use { asset ->
-            asset.createInputStream().use {
-                it.channel.map(FileChannel.MapMode.READ_ONLY, asset.startOffset, asset.length)
-            }
-        }
-        val env = OrtEnvironment.getEnvironment()
-        OrtSession.SessionOptions().use { options ->
-            options.setIntraOpNumThreads(2)
-            options.setInterOpNumThreads(1)
-            env.createSession(model, options).use { session ->
-                OnnxTensor.createTensor(env, pixels, longArrayOf(1, 3, 224, 224)).use { tensor ->
-                    session.run(mapOf("pixel_values" to tensor)).use { result ->
-                        rankPlants((result[0].value as Array<*>).single() as FloatArray)
-                    }
+internal fun parseMatches(text: String): Prediction {
+    val results = JSONObject(text).getJSONArray("results")
+    val matches = buildList {
+        for (i in 0 until results.length()) {
+            val result = results.optJSONObject(i) ?: continue
+            val species = result.optJSONObject("species") ?: continue
+            val latin = (species.opt("scientificNameWithoutAuthor") as? String)?.trim()
+                ?.takeIf { it.length in 2..120 && it.any(Char::isLetter) } ?: continue
+            val score = result.optDouble("score")
+            if (score !in 0.0..1.0) continue
+            val names = species.optJSONArray("commonNames")
+            val russian = (0 until (names?.length() ?: 0)).firstNotNullOfOrNull { j ->
+                (names?.opt(j) as? String)?.trim()?.takeIf { name ->
+                    name.length in 2..80 && name.any { it in 'А'..'я' || it == 'ё' || it == 'Ё' }
                 }
             }
+            add(PlantLabel(russian ?: latin, latin, score))
         }
+    }.sortedByDescending { it.score }.distinctBy { it.query.lowercase() }.take(3)
+    if (matches.isEmpty()) throw ScanFailure(if (results.length() == 0) ScanIssue.NoMatch else ScanIssue.Service)
+    return Prediction(matches)
+}
+
+internal class PlantNet(private val client: OkHttpClient = OkHttpClient.Builder()
+    .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+    .callTimeout(35, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS).build()) {
+
+    suspend fun identify(photo: File, key: String): Prediction = suspendCancellableCoroutine { continuation ->
+        // Pl@ntNet requires the key in the URL. Never forward redirects, expose URLs or log exceptions.
+        val url = "https://my-api.plantnet.org/v2/identify/all".toHttpUrl().newBuilder()
+            .addQueryParameter("api-key", key)
+            .addQueryParameter("lang", "ru")
+            .addQueryParameter("nb-results", "3").build()
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("images", "plant.jpg", photo.asRequestBody("image/jpeg".toMediaType()))
+            .addFormDataPart("organs", "auto").build()
+        val request = Request.Builder().url(url).header("Accept", "application/json").post(body).build()
+        val call = client.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWithException(ScanFailure(ScanIssue.Network))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val result = try {
+                    response.use {
+                        issueForStatus(it.code)?.let { issue -> throw ScanFailure(issue) }
+                        val bodySource = checkNotNull(it.body).source()
+                        check(!bodySource.request(512L * 1024 + 1))
+                        parseMatches(bodySource.readUtf8())
+                    }
+                } catch (e: Exception) {
+                    val issue = when (e) {
+                        is ScanFailure -> e.issue
+                        is IOException -> ScanIssue.Network
+                        else -> ScanIssue.Service
+                    }
+                    continuation.resumeWithException(ScanFailure(issue))
+                    return
+                }
+                continuation.resume(result)
+            }
+        })
     }
 }

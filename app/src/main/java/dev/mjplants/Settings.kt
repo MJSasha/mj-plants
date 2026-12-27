@@ -56,6 +56,9 @@ fun Settings(vm: GardenModel, garden: Garden) {
         MjPreferenceCard("Приложение", Icons.Outlined.Settings) {
             MjPreferenceLink("Тема", garden.theme.title, Icons.Outlined.WbSunny, { chooseTheme = true })
             MjPreferenceDivider()
+            MjPreferenceLink("Pl@ntNet", if (vm.scan.configured == true) "Ключ сохранён" else "Определение по фото",
+                Icons.Outlined.PhotoCamera, { vm.open("plantnet") })
+            MjPreferenceDivider()
             MjUpdatesPreferenceLink(vm.updates, { vm.open("updates") })
             MjPreferenceDivider()
             MjPreferenceLink("О справочнике", "Данные и иллюстрации", Icons.Outlined.Info, { vm.open("sources") })

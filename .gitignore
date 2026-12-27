@@ -9,6 +9,7 @@ local.properties
 .env
 .env.*
 .codegraph/
+.codex-attachments/
 .impeccable/review/
 .impeccable/questions/
 .impeccable/mocks/

@@ -185,7 +185,10 @@ fun GardenPage(vm: GardenModel, garden: Garden) {
                     val next = listOf(plant).schedule().first()
                     val label = if (next.date <= vm.today) {
                         if (next.care == Care.Soil) "Проверить грунт" else "Подкормка"
-                    } else next.date.relative(vm.today)
+                    } else {
+                        val task = if (next.care == Care.Soil) "Грунт" else "Подкормка"
+                        "$task · ${next.date.relative(vm.today)}"
+                    }
                     Text(label, style = type.bodyMedium, color = when {
                         next.date > vm.today -> palette.onSurfaceVariant
                         next.care == Care.Soil -> palette.tertiary

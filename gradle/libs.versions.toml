@@ -11,7 +11,6 @@ kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 
 [libraries]
-onnx = { module = "com.microsoft.onnxruntime:onnxruntime-android", version = "1.32.0" }
 translate = { module = "com.google.mlkit:translate", version = "17.0.3" }
 tasks = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-play-services", version = "1.10.2" }
 okhttp = { module = "com.squareup.okhttp3:okhttp", version = "4.12.0" }

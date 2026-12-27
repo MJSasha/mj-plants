@@ -13,6 +13,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.runner.AndroidJUnitRunner
 import dev.mjbase.ui.MjDefaults
 import kotlinx.coroutines.runBlocking
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -22,10 +23,39 @@ import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
 
+private const val EXAMPLE_RESULT = """{"results":[
+    {"score":0.33,"species":{"scientificNameWithoutAuthor":"Monstera deliciosa","commonNames":["Swiss cheese plant","Монстера деликатесная"]}},
+    {"score":0.28,"species":{"scientificNameWithoutAuthor":"Monstera adansonii","commonNames":[]}},
+    {"score":0.04,"species":{"scientificNameWithoutAuthor":"Monstera deliciosa"}}
+]}"""
+
 class TestApplication : PlantsApp() {
     // A test run must never replace a personal collection or cancel the user's real alarm.
     override val store by lazy { GardenStore(this, AtomicFile(File(cacheDir, "test-garden.json"))) { _, _ -> } }
     override val translateGuide = false
+    override val plantNetKey by lazy { PlantNetKey(this, "mjplants.test.plantnet") }
+    val requests = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile var status = 200
+    @Volatile var validRequest = false
+    @Volatile var uploadGate: java.util.concurrent.CountDownLatch? = null
+    override val plantNet by lazy {
+        PlantNet(okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests.incrementAndGet()
+            val data = okio.Buffer()
+            request.body!!.writeTo(data)
+            val body = data.readUtf8()
+            validRequest = request.method == "POST" && request.url.isHttps &&
+                request.url.host == "my-api.plantnet.org" && request.url.encodedPath == "/v2/identify/all" &&
+                request.url.queryParameter("lang") == "ru" && request.url.queryParameter("nb-results") == "3" &&
+                request.url.queryParameter("api-key") == "example+key" && "example+key" !in body &&
+                "name=\"images\"; filename=\"plant.jpg\"" in body && "image/jpeg" in body && "name=\"organs\"" in body
+            uploadGate?.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            if (status == 0) throw java.io.IOException("simulated offline")
+            okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1).code(status)
+                .message("test").body((if (status == 200) EXAMPLE_RESULT else "do not expose").toResponseBody()).build()
+        }.build())
+    }
     @Volatile var lookupGate: java.util.concurrent.CountDownLatch? = null
     override val directory by lazy { PlantDirectory(File(cacheDir, "test-directory"), { url ->
         if ("q=loading" in url) lookupGate?.await(15, java.util.concurrent.TimeUnit.SECONDS)
@@ -57,9 +87,14 @@ class PlantsTest {
 
     @Before fun prepare() {
         app.store.update { Garden() }
+        app.plantNetKey.write(null)
+        app.requests.set(0)
+        app.status = 200
+        app.uploadGate = null
     }
 
     @After fun close() {
+        app.uploadGate?.countDown()
         if (::activity.isInitialized) activity.close()
     }
 
@@ -114,36 +149,123 @@ class PlantsTest {
         }
     }
 
-    @Test fun serviceLossKeepsThePhotoAndAllowsRetry() = runBlocking {
-        val file = File(app.cacheDir, "plant-${java.util.UUID.randomUUID()}.jpg")
-        file.writeText("test")
-        val saved = androidx.lifecycle.SavedStateHandle(mapOf("scanPhoto" to file.name))
-        var calls = 0
-        val scan = PhotoScan(app, saved, this) { _, name ->
-            if (calls++ == 0) {
-                val connection = RecognitionConnection(name)
-                connection.onServiceDisconnected(android.content.ComponentName(app, RecognitionService::class.java))
-                connection.await()
-            } else Prediction(listOf(35), false)
-        }
-        suspend fun waitForIdle() = kotlinx.coroutines.withTimeout(5000) {
-            while (scan.busy) kotlinx.coroutines.delay(5)
-        }
-        waitForIdle()
-        assertNotNull(scan.error)
-        assertEquals(file.name, scan.photo)
-        assertTrue(file.exists())
-        scan.analyze(null)
-        waitForIdle()
-        assertNull(scan.error)
-        assertEquals(35, scan.prediction?.choices?.first())
-        scan.clear()
-    }
-
-    @Test fun cameraResultAfterRecreationUsesTheNewCapture() {
+    private fun startScan() {
+        app.plantNetKey.write("example+key")
         launch(Garden(prompted = true))
         click("Добавить растение")
         click("Определить по фото")
+        await(hasText("Снимите одно растение"))
+    }
+
+    private fun preview(): PhotoScan {
+        startScan()
+        lateinit var scan: PhotoScan
+        activity.onActivity {
+            scan = androidx.lifecycle.ViewModelProvider(it)[GardenModel::class.java].scan
+            val uri = scan.startCamera()
+            app.contentResolver.openOutputStream(uri)!!.use { output ->
+                app.resources.openRawResource(R.drawable.monstera_deliciosa).use { input -> input.copyTo(output) }
+            }
+            scan.finishCamera(true)
+        }
+        await(hasText("Отправить в Pl@ntNet"))
+        assertEquals(0, app.requests.get())
+        return scan
+    }
+
+    @Test fun matchesWithNoNameAreSkippedAndNoResultsSuggestRetaking() {
+        val species = parseMatches("""{"results":[{},{"score":0.8,"species":{"scientificNameWithoutAuthor":"Haworthia cymbiformis"}}]}""")
+        assertEquals("Haworthia cymbiformis", species.choices.single().title)
+        assertFalse(species.uncertain)
+        val failure = runCatching { parseMatches("""{"results":[]}""") }.exceptionOrNull()
+        assertEquals(ScanIssue.NoMatch, (failure as ScanFailure).issue)
+    }
+
+    @Test fun missingKeyShowsLinkAndAllowsManualEntryAndDeletion() {
+        launch()
+        icon("Справочник")
+        click("Определить по фото")
+        await(hasText("Получить ключ Pl@ntNet"))
+        compose.onNodeWithText("Сделать фото").assertDoesNotExist()
+        compose.onNodeWithText("Сохранить ключ").assertIsNotEnabled()
+        compose.onNodeWithTag("plantnet-key").performTextInput("  example+key  ")
+        compose.onNodeWithTag("plantnet-key").performImeAction()
+        await(hasText("Сделать фото"))
+        assertEquals("example+key", app.plantNetKey.read())
+        assertFalse(File(app.noBackupFilesDir, "mjplants.test.plantnet").readText().contains("example+key"))
+        assertFalse(app.store.read().encode().contains("example+key"))
+        icon("Назад")
+        icon("Настройки")
+        compose.onNodeWithText("Pl@ntNet").performScrollTo().performClick()
+        click("Удалить ключ")
+        click("Удалить")
+        await(hasText("Подключите Pl@ntNet"))
+        assertNull(app.plantNetKey.read())
+        icon("Назад")
+        icon("Справочник")
+        click("Определить по фото")
+        compose.onNodeWithText("Добавить вручную").performScrollTo().performClick()
+        await(hasTestTag("name"))
+        assertEquals(0, app.requests.get())
+    }
+
+    @Test fun apiErrorKeepsThePhotoAndCanBeRetried() {
+        val scan = preview()
+        val file = scan.photo
+        app.status = 401
+        click("Отправить в Pl@ntNet")
+        click("Изменить ключ")
+        compose.onNodeWithTag("plantnet-key").performTextInput("replacement")
+        compose.onNodeWithText("Заменить ключ").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        await(hasText("Отправить в Pl@ntNet"))
+        assertEquals("replacement", app.plantNetKey.read())
+        assertEquals(1, app.requests.get())
+        app.status = 429
+        click("Отправить в Pl@ntNet")
+        await(hasText("Достигнут лимит", substring = true))
+        app.status = 0
+        click("Повторить распознавание")
+        await(hasText("Нет связи", substring = true))
+        app.status = 200
+        click("Повторить распознавание")
+        await(hasText("Возможные совпадения"))
+        assertEquals(4, app.requests.get())
+        assertEquals(file, scan.photo)
+    }
+
+    @Test fun restorationAndCancellationDoNotSendAnotherRequest() {
+        val scan = preview()
+        val name = checkNotNull(scan.photo)
+        val saved = androidx.lifecycle.SavedStateHandle(mapOf("scanPhoto" to name))
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
+        val restored = PhotoScan(app, saved, scope)
+        compose.waitUntil(5000) { restored.configured == true }
+        assertFalse(restored.busy)
+        assertEquals(0, app.requests.get())
+        app.uploadGate = java.util.concurrent.CountDownLatch(1)
+        click("Отправить в Pl@ntNet")
+        await(hasContentDescription("Определяем растение по фото"))
+        compose.waitUntil(5000) { app.requests.get() == 1 }
+        activity.recreate()
+        icon("Назад")
+        app.uploadGate?.countDown()
+        compose.waitUntil(5000) { !File(app.cacheDir, name).exists() }
+        assertNull(scan.prediction)
+        assertNull(scan.photo)
+        assertEquals(1, app.requests.get())
+    }
+
+    @Test fun lastCareIsVisibleInHistoryAndGardenExplainsNextDate() {
+        val plant = Plant(name = "Алоэ").record(ResultKind.Damp, LocalDateTime.now())
+        launch(Garden(plants = listOf(plant), prompted = true))
+        icon("Мой сад")
+        await(hasText("Грунт · ", substring = true))
+        click("Алоэ")
+        await(hasText("Грунт ещё влажный · ", substring = true))
+    }
+
+    @Test fun cameraResultAfterRecreationUsesTheNewCapture() {
+        startScan()
         lateinit var scan: PhotoScan
         lateinit var uri: android.net.Uri
         activity.onActivity {
@@ -158,77 +280,45 @@ class PlantsTest {
         image.recycle()
         activity.recreate()
         activity.onActivity { scan.finishCamera(true) }
-        await(hasText("Мало деталей", substring = true))
+        await(hasText("Отправить в Pl@ntNet"))
+        assertEquals(0, app.requests.get())
         val copy = File(app.cacheDir, checkNotNull(scan.photo))
         val info = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         android.graphics.BitmapFactory.decodeFile(copy.path, info)
         assertTrue(info.outWidth in 1..1280 && info.outHeight in 1..1280)
-        click("Повторить распознавание")
-        await(hasText("Мало деталей", substring = true))
+        app.status = 404
+        click("Отправить в Pl@ntNet")
+        await(hasText("Pl@ntNet не нашёл", substring = true))
+        assertEquals(1, app.requests.get())
         icon("Назад")
         compose.waitUntil(5000) { !copy.exists() }
-    }
-
-    @Test fun cameraRejectsEmptyFramesAndDiscardsAbandonedPhoto() {
-        launch()
-        icon("Справочник")
-        click("Определить по фото")
-        lateinit var scan: PhotoScan
-        activity.onActivity { scan = androidx.lifecycle.ViewModelProvider(it)[GardenModel::class.java].scan }
-        val image = android.graphics.Bitmap.createBitmap(256, 256, android.graphics.Bitmap.Config.ARGB_8888)
-        image.eraseColor(android.graphics.Color.BLACK)
-        activity.onActivity {
-            val uri = scan.startCamera()
-            app.contentResolver.openOutputStream(uri)!!.use {
-                image.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it)
-            }
-            scan.finishCamera(true)
-        }
-        await(hasText("Мало деталей", substring = true))
-        val copy = File(app.cacheDir, checkNotNull(scan.photo))
-        assertTrue(copy.exists())
-        assertNull(scan.prediction)
-        icon("Назад")
-        compose.waitUntil(5000) { !copy.exists() }
-        assertNull(scan.photo)
-        assertTrue(app.store.read().plants.isEmpty())
     }
 
     @Test fun searchCanWidenToWholeGenusAndReturnToOriginalSpecies() {
-        launch()
-        icon("Справочник")
-        click("Определить по фото")
-        activity.onActivity {
-            androidx.lifecycle.ViewModelProvider(it)[GardenModel::class.java].open("match/37")
-        }
+        preview()
+        click("Отправить в Pl@ntNet")
+        click("Монстера деликатесная")
         click("Все виды рода Monstera")
         compose.onNode(hasSetTextAction()).assertTextContains("Monstera")
         click("Найти Monstera deliciosa")
         compose.onNode(hasSetTextAction()).assertTextContains("Monstera deliciosa")
         icon("Назад")
-        await(hasText("Снимите одно растение"))
+        await(hasText("Возможные совпадения"))
         assertTrue(app.store.read().plants.isEmpty())
     }
 
-    @Test fun modelRunsLocallyAndUserConfirmsBeforeSaving() {
-        launch(Garden(prompted = true))
-        click("Добавить растение")
-        click("Определить по фото")
-        lateinit var scan: PhotoScan
-        activity.onActivity {
-            scan = androidx.lifecycle.ViewModelProvider(it)[GardenModel::class.java].scan
-            val uri = scan.startCamera()
-            app.contentResolver.openOutputStream(uri)!!.use { output ->
-                app.resources.openRawResource(R.drawable.monstera_deliciosa).use { input -> input.copyTo(output) }
-            }
-            scan.finishCamera(true)
-        }
-        compose.waitUntil(30_000) { !scan.busy }
-        assertNull(scan.error)
-        val first = plantLabels[checkNotNull(scan.prediction).choices.first()]
+    @Test fun plantNetMatchesRequireConfirmationBeforeSaving() {
+        val scan = preview()
+        click("Отправить в Pl@ntNet")
+        await(hasText("Возможные совпадения"))
+        assertTrue(app.validRequest)
+        val result = checkNotNull(scan.prediction)
+        assertEquals(2, result.choices.size)
+        assertEquals("Monstera adansonii", result.choices[1].title)
+        val first = result.choices.first()
         val file = checkNotNull(scan.photo)
         activity.recreate()
-        if (scan.prediction?.uncertain == true) click("Показать возможные совпадения")
+        assertEquals(1, app.requests.get())
         click(first.title)
         await(hasText("Добавить без справочника"))
         compose.onNode(hasSetTextAction()).assertTextContains(first.query)

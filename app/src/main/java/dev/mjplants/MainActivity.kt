@@ -152,6 +152,7 @@ private fun Plants(vm: GardenModel, garden: Garden, ready: Boolean) {
                             "garden" -> GardenPage(vm, garden)
                             "guide", "choose" -> Catalog(vm, kind == "choose", fullWidth)
                             "identify" -> Identify(vm)
+                            "plantnet" -> PlantNetSettings(vm)
                             "match" -> Catalog(vm, choose = true, wide = false, match = vm.choice)
                             "settings" -> Settings(vm, garden)
                             "updates" -> Updates(vm)

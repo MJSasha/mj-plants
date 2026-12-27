@@ -40,7 +40,8 @@ fun Details(vm: GardenModel, plant: Plant, species: Species?) {
                 Icon(Icons.AutoMirrored.Outlined.MenuBook, null, tint = palette.primary)
             }
         }
-        ListRow("История", plant.lastWaterText(), { vm.open("history/${plant.id}") }) {
+        val lastEvent = plant.history.firstOrNull()?.let { "${it.kind.label} · ${it.time.toLocalDate().display()}" }
+        ListRow("История", lastEvent ?: "Записей пока нет", { vm.open("history/${plant.id}") }) {
             Icon(Icons.Outlined.History, null, tint = palette.primary)
         }
         ListRow("Подкормка", plant.feed?.relative(vm.today) ?: "Напоминания выключены", { vm.open("food/${plant.id}") }) {

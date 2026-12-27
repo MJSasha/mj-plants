@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -137,7 +138,7 @@ internal fun Context.loadArtwork(): Map<String, Int> = listOf(
 ).associateBy(resources::getResourceEntryName)
 
 @Composable
-fun Portrait(species: Species?, photo: String?, modifier: Modifier, pending: Boolean = false) {
+fun Portrait(species: Species?, photo: String?, modifier: Modifier, pending: Boolean = false, fit: Boolean = false) {
     val ctx = LocalContext.current
     val artwork = (ctx.applicationContext as PlantsApp).botanicalArt
     val local = artwork[species?.id]?.let { painterResource(it) }
@@ -148,7 +149,7 @@ fun Portrait(species: Species?, photo: String?, modifier: Modifier, pending: Boo
             val pendingImage = remember(model) { androidx.compose.runtime.mutableStateOf(true) }
             AsyncImage(
                 model = model, contentDescription = null, modifier = Modifier.matchParentSize(),
-                contentScale = ContentScale.Crop,
+                contentScale = if (fit) ContentScale.Fit else ContentScale.Crop,
                 onLoading = { pendingImage.value = true },
                 onSuccess = { pendingImage.value = false },
                 onError = { pendingImage.value = false },
@@ -169,9 +170,10 @@ fun Portrait(species: Species?, photo: String?, modifier: Modifier, pending: Boo
 fun ListRow(
     title: String, subtitle: String, onClick: (() -> Unit)? = null,
     trailing: ImageVector? = if (onClick == null) null else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-    tint: Color = palette.onSurfaceVariant, leading: @Composable () -> Unit,
+    tint: Color = palette.onSurfaceVariant, selected: Boolean? = null, leading: @Composable () -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().heightIn(min = 80.dp)
+        .then(if (selected == null) Modifier else Modifier.semantics { this.selected = selected })
         .then(if (onClick == null) Modifier else Modifier.clip(shapes.medium).clickable(onClick = onClick)),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         leading()
@@ -182,7 +184,7 @@ fun ListRow(
                 Text(subtitle, color = palette.onSurfaceVariant, style = type.bodyMedium)
             }
         }
-        if (trailing != null) Icon(trailing, null, tint = tint)
+        if (trailing != null) Icon(if (selected == true) Icons.Outlined.Check else trailing, null, tint = tint)
     }
     HorizontalDivider(color = palette.outlineVariant)
 }

@@ -4,34 +4,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecognitionTest {
-    @Test fun stableRankingMapsThePublishedOutputOrder() {
-        assertEquals(110, plantLabels.size)
-        val scores = FloatArray(110) { -10_000f }
-        scores[37] = 10_000f
-        scores[35] = 9_998f
-        val result = rankPlants(scores)
-        assertEquals(listOf("Monstera deliciosa", "Aloe vera"), result.choices.map { plantLabels[it].query })
-        assertFalse(result.uncertain)
+    private fun prediction(vararg scores: Double) = Prediction(scores.map { PlantLabel("Name", "Species", it) })
+
+    @Test fun lowOrSimilarScoresAreUncertain() {
+        assertTrue(prediction(.39).uncertain)
+        assertTrue(prediction(.48, .46).uncertain)
+        assertFalse(prediction(.96).uncertain)
     }
 
-    @Test fun tiesAndWeakPredictionsNeverLookCertain() {
-        val scores = FloatArray(110)
-        assertTrue(rankPlants(scores).uncertain)
-        scores[43] = 10f
-        scores[69] = 10f
-        scores[77] = 10f
-        val result = rankPlants(scores)
-        assertTrue(result.uncertain)
-        assertEquals(listOf("Dieffenbachia", "Neoregelia"), result.choices.map { plantLabels[it].query })
+    @Test fun credentialsAndRateLimitHaveDifferentRecovery() {
+        assertEquals(ScanIssue.Key, issueForStatus(401))
+        assertEquals(ScanIssue.Key, issueForStatus(403))
+        assertEquals(ScanIssue.Limit, issueForStatus(429))
     }
 
-    @Test(expected = IllegalArgumentException::class)
-    fun rejectIncompatibleModel() {
-        rankPlants(FloatArray(47))
+    @Test fun invalidImageAndNoMatchesAreNotNetworkErrors() {
+        assertEquals(ScanIssue.Image, issueForStatus(413))
+        assertEquals(ScanIssue.NoMatch, issueForStatus(404))
+        assertNull(issueForStatus(200))
     }
 
-    @Test(expected = IllegalArgumentException::class)
-    fun rejectInvalidOutput() {
-        rankPlants(FloatArray(110) { Float.NaN })
+    @Test fun redirectsAndUnexpectedResponsesAreRejected() {
+        for (code in listOf(204, 301, 302, 307, 308, 500, 503)) {
+            assertEquals(ScanIssue.Service, issueForStatus(code))
+        }
     }
 }

@@ -10,6 +10,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
@@ -22,7 +24,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import dev.mjbase.ui.*
@@ -44,6 +49,8 @@ internal fun Catalog(vm: GardenModel, choose: Boolean, wide: Boolean, match: Pla
     var group by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf("") }
     val term = query.trim()
+    val focus = LocalFocusManager.current
+    val typing = term.isNotEmpty() && WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val recent = tab == "recent"
     var page by remember(term, tab) { mutableIntStateOf(0) }
     var retry by remember(term, tab) { mutableIntStateOf(0) }
@@ -96,17 +103,19 @@ internal fun Catalog(vm: GardenModel, choose: Boolean, wide: Boolean, match: Pla
                 Gap(14)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     MjField(query, { query = it.take(80); selected = "" }, "Название или вид", Modifier.weight(1f),
-                        leadingIcon = Icons.Outlined.Search)
+                        leadingIcon = Icons.Outlined.Search,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }))
                     if (query.isNotEmpty()) MjIconAction(Icons.Outlined.Close, "Очистить поиск", { query = "" })
                 }
                 Gap(12)
-                if (match == null) {
+                if (match == null && !typing) {
                     SecondaryAction("Определить по фото", Icons.Outlined.PhotoCamera) { vm.open("identify") }
                     Gap(8)
                     if (choose) TextButton({ vm.open("new/") }, Modifier.fillMaxWidth()) {
                         Text("Добавить вручную")
                     }
-                } else {
+                } else if (match != null && !typing) {
                     ListRow("Добавить без справочника", match.title, { vm.open("new/") }) {
                         Portrait(null, vm.scan.photo, Modifier.size(56.dp), pending = true)
                     }
@@ -123,7 +132,7 @@ internal fun Catalog(vm: GardenModel, choose: Boolean, wide: Boolean, match: Pla
                     Gap(8)
                     Text("Сравните с карточками", style = type.titleMedium)
                 }
-                if (!choose) {
+                if (!choose && !typing) {
                     FilterRow(linkedMapOf("home" to "Комнатные", "all" to "Все виды", "recent" to "Просмотренные"), tab) {
                         tab = it
                         selected = ""
@@ -139,7 +148,7 @@ internal fun Catalog(vm: GardenModel, choose: Boolean, wide: Boolean, match: Pla
                     Text(if (visible.isEmpty()) "Не удалось загрузить справочник. Проверьте подключение к интернету."
                          else "Нет свежих данных. Показаны сохранённые результаты.", color = palette.onSurfaceVariant)
                     TextButton({ retry++ }) { Text("Повторить") }
-                } else if (!recent) {
+                } else if (!recent && !typing) {
                     Text("Поиск через TreeMax и iNaturalist", style = type.bodySmall, color = palette.onSurfaceVariant)
                 }
             }
@@ -161,8 +170,10 @@ internal fun Catalog(vm: GardenModel, choose: Boolean, wide: Boolean, match: Pla
                 val entry = vm.catalog[item.id] ?: item
                 val subtitle = entry.latin.takeUnless { it.equals(entry.name, true) }.orEmpty()
                 ListRow(entry.name, subtitle, {
+                    focus.clearFocus()
                     if (wide) selected = item.id else vm.open("article/" + item.id)
-                }, tint = if (wide && item == active) palette.primary else palette.onSurfaceVariant) {
+                }, tint = if (wide && item == active) palette.primary else palette.onSurfaceVariant,
+                    selected = if (wide) item == active else null) {
                     if (entry.photoUrl != null || entry.id in art) Portrait(entry, null, Modifier.size(64.dp))
                 }
             }
@@ -303,16 +314,16 @@ fun Sources(vm: GardenModel) {
     Page("О справочнике", vm::back) {
         Gap(20)
         Text("Для поиска приложение обращается к TreeMax. Русские и научные названия сверяются с iNaturalist. " +
-            "Снимки, расписание и журнал остаются на устройстве.")
+            "Расписание и журнал остаются на устройстве.")
         Gap(12)
         Text("Результаты поиска обновляются через 6 часов, карточки — через сутки при следующем открытии. " +
             "Копии в кэше доступны без сети, пока Android их не удалит.")
         Gap(12)
         Text("Google Translate переводит английский текст на устройстве. Перевод и сведения об уходе могут содержать ошибки.")
         Gap(12)
-        Text("Verdant распознаёт 110 видов и групп растений на устройстве. После выбора варианта " +
-            "в справочник уходит название. Определение по фото может быть ошибочным.")
-        listOf("Verdant · Apache 2.0" to "https://huggingface.co/m3r1al/verdant-plant-model",
+        Text("После подтверждения Pl@ntNet получает копию снимка без геометки. " +
+            "После выбора варианта в справочник уходит название. Результат стоит перепроверить.")
+        listOf("Pl@ntNet" to "https://my.plantnet.org/",
             "TreeMax" to "https://treemax.app/knowledge", "iNaturalist" to "https://www.inaturalist.org/",
             "Google Translate" to "https://cloud.google.com/translate").forEach { (name, link) ->
             ListRow(name, link.substringAfter("https://").substringBefore('/'), {

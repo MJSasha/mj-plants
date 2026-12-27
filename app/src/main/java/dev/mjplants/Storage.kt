@@ -23,6 +23,8 @@ import java.util.UUID
 open class PlantsApp : Application() {
     open val store: GardenStore by lazy { GardenStore(this) }
     open val directory by lazy { PlantDirectory(File(cacheDir, "plant-api")) }
+    internal open val plantNet by lazy { PlantNet() }
+    internal open val plantNetKey by lazy { PlantNetKey(this) }
     open val translateGuide = true
     val botanicalArt by lazy { loadArtwork() }
 }
