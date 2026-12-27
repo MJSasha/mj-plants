@@ -42,12 +42,12 @@ import dev.mjbase.ui.MjIconAction
 internal fun PlantNetSettings(vm: GardenModel) {
     Page("Pl@ntNet", vm::back) {
         if (vm.scan.configured == null) ParagraphSkeleton("Проверяем наличие ключа")
-        else KeyForm(vm, settings = true)
+        else KeyForm(vm)
     }
 }
 
 @Composable
-private fun KeyForm(vm: GardenModel, settings: Boolean) {
+private fun KeyForm(vm: GardenModel) {
     val scan = vm.scan
     val context = LocalContext.current
     val focus = LocalFocusManager.current
@@ -68,7 +68,7 @@ private fun KeyForm(vm: GardenModel, settings: Boolean) {
         focus.clearFocus()
         scan.setKey(key) {
             input = ""
-            if (settings && vm.route == "plantnet") vm.back()
+            if (vm.route == "plantnet") vm.back()
             vm.notice = Notice("Ключ Pl@ntNet сохранён")
         }
     }
@@ -121,6 +121,11 @@ private fun KeyForm(vm: GardenModel, settings: Boolean) {
 @Composable
 internal fun Identify(vm: GardenModel) {
     val scan = vm.scan
+    // The key can be removed in settings opened from this screen, or lost on process restore.
+    if (scan.configured == false) {
+        LaunchedEffect(Unit) { if (vm.route == "identify") vm.back() }
+        return
+    }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture(), scan::finishCamera)
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scan.select(uri)
@@ -135,13 +140,6 @@ internal fun Identify(vm: GardenModel) {
     }) {
         when {
             scan.configured == null -> ParagraphSkeleton("Проверяем наличие ключа")
-            scan.configured == false -> {
-                if (photo == null) {
-                    Viewfinder(144)
-                    Gap(20)
-                }
-                KeyForm(vm, settings = false)
-            }
             else -> {
                 when {
                     scan.busy && photo == null -> PhotoSkeleton(Modifier.align(Alignment.CenterHorizontally).size(212.dp))

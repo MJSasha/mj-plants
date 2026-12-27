@@ -35,7 +35,7 @@ import dev.mjbase.ui.MjCard
 import dev.mjbase.ui.MjChip
 
 @Composable
-private fun FirstPlant(onAdd: () -> Unit) {
+private fun FirstPlant(canIdentify: Boolean, onAdd: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxHeight < 680.dp || LocalDensity.current.fontScale > 1.2f
         val available = maxHeight * (if (compact) .25f else .39f)
@@ -48,7 +48,8 @@ private fun FirstPlant(onAdd: () -> Unit) {
             Gap(if (compact) 20 else 32)
             Text("Добавьте первое растение", style = type.headlineLarge)
             Gap(if (compact) 12 else 16)
-            Text("Определите растение по фото, найдите в справочнике или добавьте вручную.",
+            Text(if (canIdentify) "Определите растение по фото, найдите в справочнике или добавьте вручную."
+                else "Найдите растение в справочнике или добавьте вручную.",
                 style = type.bodyLarge, color = palette.onSurfaceVariant)
             Gap(if (compact) 20 else 28)
             MjAction("Добавить растение", onAdd, Modifier.fillMaxWidth(), icon = Icons.Outlined.Add)
@@ -59,7 +60,7 @@ private fun FirstPlant(onAdd: () -> Unit) {
 @Composable
 fun Today(vm: GardenModel, garden: Garden) {
     if (garden.plants.isEmpty()) {
-        FirstPlant { vm.open("choose") }
+        FirstPlant(canIdentify = vm.scan.configured == true) { vm.open("choose") }
         return
     }
     val today = vm.today

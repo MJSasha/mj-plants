@@ -110,8 +110,10 @@ internal fun Catalog(vm: GardenModel, choose: Boolean, wide: Boolean, match: Pla
                 }
                 Gap(12)
                 if (match == null && !typing) {
-                    SecondaryAction("Определить по фото", Icons.Outlined.PhotoCamera) { vm.open("identify") }
-                    Gap(8)
+                    if (vm.scan.configured == true) {
+                        SecondaryAction("Определить по фото", Icons.Outlined.PhotoCamera) { vm.open("identify") }
+                        Gap(8)
+                    }
                     if (choose) TextButton({ vm.open("new/") }, Modifier.fillMaxWidth()) {
                         Text("Добавить вручную")
                     }
