@@ -26,7 +26,11 @@ class TestApplication : PlantsApp() {
     // A test run must never replace a personal collection or cancel the user's real alarm.
     override val store by lazy { GardenStore(this, AtomicFile(File(cacheDir, "test-garden.json"))) { _, _ -> } }
     override val translateGuide = false
-    override val directory by lazy { PlantDirectory(File(cacheDir, "test-directory"), ::exampleResponse) }
+    @Volatile var lookupGate: java.util.concurrent.CountDownLatch? = null
+    override val directory by lazy { PlantDirectory(File(cacheDir, "test-directory"), { url ->
+        if ("q=loading" in url) lookupGate?.await(15, java.util.concurrent.TimeUnit.SECONDS)
+        exampleResponse(url)
+    }) }
 }
 
 private fun exampleResponse(url: String): String {
@@ -108,6 +112,61 @@ class PlantsTest {
                 }
             }
         }
+    }
+
+    @Test fun serviceLossKeepsThePhotoAndAllowsRetry() = runBlocking {
+        val file = File(app.cacheDir, "plant-${java.util.UUID.randomUUID()}.jpg")
+        file.writeText("test")
+        val saved = androidx.lifecycle.SavedStateHandle(mapOf("scanPhoto" to file.name))
+        var calls = 0
+        val scan = PhotoScan(app, saved, this) { _, name ->
+            if (calls++ == 0) {
+                val connection = RecognitionConnection(name)
+                connection.onServiceDisconnected(android.content.ComponentName(app, RecognitionService::class.java))
+                connection.await()
+            } else Prediction(listOf(35), false)
+        }
+        suspend fun waitForIdle() = kotlinx.coroutines.withTimeout(5000) {
+            while (scan.busy) kotlinx.coroutines.delay(5)
+        }
+        waitForIdle()
+        assertNotNull(scan.error)
+        assertEquals(file.name, scan.photo)
+        assertTrue(file.exists())
+        scan.analyze(null)
+        waitForIdle()
+        assertNull(scan.error)
+        assertEquals(35, scan.prediction?.choices?.first())
+        scan.clear()
+    }
+
+    @Test fun cameraResultAfterRecreationUsesTheNewCapture() {
+        launch(Garden(prompted = true))
+        click("Добавить растение")
+        click("Определить по фото")
+        lateinit var scan: PhotoScan
+        lateinit var uri: android.net.Uri
+        activity.onActivity {
+            scan = androidx.lifecycle.ViewModelProvider(it)[GardenModel::class.java].scan
+            uri = scan.startCamera()
+        }
+        val image = android.graphics.Bitmap.createBitmap(4096, 3072, android.graphics.Bitmap.Config.ARGB_8888)
+        image.eraseColor(android.graphics.Color.BLACK)
+        app.contentResolver.openOutputStream(uri)!!.use {
+            image.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it)
+        }
+        image.recycle()
+        activity.recreate()
+        activity.onActivity { scan.finishCamera(true) }
+        await(hasText("Мало деталей", substring = true))
+        val copy = File(app.cacheDir, checkNotNull(scan.photo))
+        val info = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(copy.path, info)
+        assertTrue(info.outWidth in 1..1280 && info.outHeight in 1..1280)
+        click("Повторить распознавание")
+        await(hasText("Мало деталей", substring = true))
+        icon("Назад")
+        compose.waitUntil(5000) { !copy.exists() }
     }
 
     @Test fun cameraRejectsEmptyFramesAndDiscardsAbandonedPhoto() {
@@ -355,15 +414,38 @@ class PlantsTest {
         assertEquals(plant.copy(days = 8), app.store.read().plants.single())
     }
 
+    @Test fun catalogSkeletonIsAccessibleUntilResultsReplaceIt() {
+        launch()
+        click("Добавить растение")
+        await(hasText("Монстера"))
+        val gate = java.util.concurrent.CountDownLatch(1)
+        app.lookupGate = gate
+        try {
+            compose.onNode(hasSetTextAction()).performTextInput("loading${System.nanoTime()}")
+            val status = hasContentDescription("Загружаем растения")
+            await(status)
+            compose.onNode(status).assertHasNoClickAction()
+            compose.onNodeWithText("Такого вида пока нет").assertDoesNotExist()
+        } finally {
+            gate.countDown()
+            app.lookupGate = null
+        }
+        await(hasText("Монстера"))
+        compose.onNodeWithContentDescription("Загружаем растения").assertDoesNotExist()
+    }
+
     @Test fun guideSearchSettingsAndUpdates() {
         launch()
         icon("Справочник")
         compose.onNode(hasSetTextAction()).performTextInput("nothing")
         await(hasText("Такого вида пока нет"))
         compose.onNode(hasSetTextAction()).performTextReplacement("aloe vera")
-        click("Алоэ вера")
+        val result = hasText("Алоэ вера") and hasClickAction()
+        await(result)
+        compose.onNode(result).performClick()
         await(hasText("Когда поливать"))
-        icon("Назад")
+        // The expanded layout keeps the article next to the list.
+        if (compose.onAllNodesWithContentDescription("Настройки").fetchSemanticsNodes().isEmpty()) icon("Назад")
         icon("Настройки")
         click("Тема")
         click("Тёмная")

@@ -48,6 +48,8 @@ class GardenModel(application: Application, private val saved: SavedStateHandle)
     }
     var garden by mutableStateOf<Garden?>(null)
         private set
+    var readingCache by mutableStateOf(true)
+        private set
     var loadingFailed by mutableStateOf(false)
         private set
     var today by mutableStateOf(LocalDate.now())
@@ -75,7 +77,11 @@ class GardenModel(application: Application, private val saved: SavedStateHandle)
             } catch (e: Exception) {
                 loadingFailed = true
             }
-            directory.recent().forEach { if (catalog[it.id]?.complete != true) rememberSpecies(it) }
+            try {
+                directory.recent().forEach { if (catalog[it.id]?.complete != true) rememberSpecies(it) }
+            } finally {
+                readingCache = false
+            }
         }
     }
 

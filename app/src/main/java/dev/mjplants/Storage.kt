@@ -140,6 +140,7 @@ class GardenStore(
 suspend fun importPhoto(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
     require(uri.scheme == "content")
     val request = ImageRequest.Builder(context).data(uri).size(1280)
+        .scale(coil.size.Scale.FIT).precision(coil.size.Precision.EXACT)
         .allowHardware(false).memoryCachePolicy(coil.request.CachePolicy.DISABLED)
         .diskCachePolicy(coil.request.CachePolicy.DISABLED).build()
     val result = context.imageLoader.execute(request) as? SuccessResult ?: error("Image unavailable")

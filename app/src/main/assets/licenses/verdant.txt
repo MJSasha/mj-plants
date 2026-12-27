@@ -6,6 +6,6 @@ https://github.com/facebookresearch/dinov2
 The output labels from config.json have been adapted to Russian names and
 botanical search terms by MJ Plants. Only the species classifier is included.
 
-ONNX Runtime 1.23.2 by Microsoft, MIT License (ort-license.txt).
+ONNX Runtime 1.32.0 by Microsoft, MIT License (ort-license.txt).
 Third-party notices are included in ort-third-party.txt.
-https://github.com/microsoft/onnxruntime/tree/v1.23.2
+https://github.com/microsoft/onnxruntime/tree/v1.32.0

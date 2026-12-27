@@ -28,7 +28,6 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.mjbase.ui.*
 import dev.mjbase.ui.updates.MjUpdateHost
-import dev.mjbase.ui.updates.MjUpdatesPage
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 
@@ -65,11 +64,11 @@ class MainActivity : ComponentActivity() {
                         Text("Не удалось открыть сад. Данные остались на устройстве.", color = colors.onBackground)
                         Gap(16)
                         MjAction("Повторить", model::load)
-                    } else if (!splash) CircularProgressIndicator(Modifier.align(Alignment.Center))
+                    } else if (!splash) Box(Modifier.safeDrawingPadding()) { GardenSkeleton() }
                     if (splash) MjStartupBanner(
                         MjStartupArtwork(R.drawable.startup_rear, R.drawable.startup_front, R.drawable.startup_brand,
                             colorResource(R.color.graphite), colorResource(R.color.leaf), colorResource(R.color.sprout)),
-                        waiting = garden == null && !model.loadingFailed,
+                        waiting = false,
                         windowReady = cold?.value ?: true,
                         onDarkBackdropChanged = { darkBackdrop = it },
                         onFinished = { splash = false; darkBackdrop = false },
@@ -155,7 +154,7 @@ private fun Plants(vm: GardenModel, garden: Garden, ready: Boolean) {
                             "identify" -> Identify(vm)
                             "match" -> Catalog(vm, choose = true, wide = false, match = vm.choice)
                             "settings" -> Settings(vm, garden)
-                            "updates" -> MjUpdatesPage(vm.updates, vm::back, "К настройкам")
+                            "updates" -> Updates(vm)
                             "sources" -> Sources(vm)
                             "article" -> Article(vm, tail)
                             "new" -> PlantEditor(vm, null, species ?: tail.takeIf { it.isNotBlank() }?.let { Species(it, "") })

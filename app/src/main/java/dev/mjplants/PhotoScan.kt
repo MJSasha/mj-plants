@@ -23,6 +23,7 @@ internal class PhotoScan(
     private val context: Context,
     private val saved: SavedStateHandle,
     private val scope: CoroutineScope,
+    private val recognize: suspend (Context, String) -> Prediction? = ::recognizePhoto,
 ) {
     var photo by mutableStateOf(saved.get<String>("scanPhoto"))
         private set
@@ -37,7 +38,7 @@ internal class PhotoScan(
 
     init {
         // After process death, repeat inference from the local copy, never from a stale gallery grant.
-        photo?.let { analyze(null) }
+        if (!saved.contains("capture") && photo != null) analyze(null)
     }
 
     fun startCamera(): Uri {
@@ -52,7 +53,12 @@ internal class PhotoScan(
 
     fun finishCamera(success: Boolean) {
         val file = File(captures, saved.remove<String>("capture") ?: return)
-        if (success) analyze(cameraUri(file), file) else discard(file)
+        if (success) {
+            analyze(cameraUri(file), file)
+        } else {
+            discard(file)
+            if (photo != null && prediction == null && error == null) analyze(null)
+        }
     }
 
     private fun discard(file: File) {
@@ -69,7 +75,7 @@ internal class PhotoScan(
 
     fun clear() {
         operation?.cancel()
-        finishCamera(false)
+        saved.remove<String>("capture")?.let { discard(File(captures, it)) }
         replace(null)
         busy = false
     }
@@ -93,14 +99,15 @@ internal class PhotoScan(
                     error = "Фото больше недоступно. Выберите его снова."
                     return@launch
                 }
-                prediction = identifyPlant(context, source)
+                prediction = recognize(context, source.name)
                 if (prediction == null) error = "Мало деталей. Снимите листья крупнее при дневном свете."
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                error = "Не удалось разобрать снимок. Попробуйте другое фото."
-            } catch (_: LinkageError) {
-                error = "Распознавание недоступно на этом устройстве. Добавьте растение вручную."
+                error = if (photo == null) "Не удалось открыть снимок. Выберите другое фото."
+                    else "Распознавание прервалось. Повторите попытку или добавьте растение вручную."
+            } catch (_: OutOfMemoryError) {
+                error = "Для этого фото не хватает памяти. Выберите снимок меньшего размера."
             } finally {
                 if (isActive) busy = false
             }

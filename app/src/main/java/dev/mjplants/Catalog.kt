@@ -80,6 +80,7 @@ internal fun Catalog(vm: GardenModel, choose: Boolean, wide: Boolean, match: Pla
     val visible = if (recent || (offline && items.isEmpty())) {
         vm.catalog.values.filter { it.complete && it.matches(term, if (recent) group else "") }.sortedBy { it.name }
     } else items
+    val pending = loading || (recent && vm.readingCache && visible.isEmpty())
     val active = visible.find { it.id == selected } ?: visible.firstOrNull()
     val context = LocalContext.current
     val art = (context.applicationContext as PlantsApp).botanicalArt
@@ -134,8 +135,7 @@ internal fun Catalog(vm: GardenModel, choose: Boolean, wide: Boolean, match: Pla
                     }
                 }
                 Gap(12)
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (offline) {
+                if (offline && !loading) {
                     Text(if (visible.isEmpty()) "Не удалось загрузить справочник. Проверьте подключение к интернету."
                          else "Нет свежих данных. Показаны сохранённые результаты.", color = palette.onSurfaceVariant)
                     TextButton({ retry++ }) { Text("Повторить") }
@@ -143,7 +143,7 @@ internal fun Catalog(vm: GardenModel, choose: Boolean, wide: Boolean, match: Pla
                     Text("Поиск через TreeMax и iNaturalist", style = type.bodySmall, color = palette.onSurfaceVariant)
                 }
             }
-            if (visible.isEmpty() && !loading && !offline) {
+            if (visible.isEmpty() && !pending && !offline) {
                 item {
                     Section(when {
                         !recent && term.length == 1 -> "Введите хотя бы две буквы"
@@ -166,11 +166,15 @@ internal fun Catalog(vm: GardenModel, choose: Boolean, wide: Boolean, match: Pla
                     if (entry.photoUrl != null || entry.id in art) Portrait(entry, null, Modifier.size(64.dp))
                 }
             }
+            if (pending) item("pending") { CatalogSkeleton(if (visible.isEmpty()) 5 else 2) }
             if (more && !loading && !offline) {
                 item { TextButton({ page++ }, Modifier.fillMaxWidth()) { Text("Показать ещё") } }
             }
         }
-        if (wide && active != null) {
+        if (wide && active == null && pending) {
+            VerticalDivider(Modifier.padding(vertical = 24.dp))
+            Box(Modifier.weight(1.3f).padding(28.dp)) { ArticleSkeleton(header = true) }
+        } else if (wide && active != null) {
             VerticalDivider(Modifier.padding(vertical = 24.dp))
             key(active.id) {
                 Column(Modifier.weight(1.3f).verticalScroll(rememberScrollState()).padding(28.dp)) {
@@ -233,8 +237,11 @@ private fun ArticleContent(vm: GardenModel, id: String) {
         catch (_: Exception) { /* Original text and numeric care information remain available. */ }
         translating = false
     }
-    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (offline) {
+    if (loading && species == null) {
+        ArticleSkeleton(header = true)
+        return
+    }
+    if (offline && !loading) {
         Text(if (species?.complete == true) "Карточка из кэша. Обновление недоступно."
              else "Не удалось загрузить условия ухода. Попробуйте ещё раз или найдите растение по другому названию.")
         TextButton({ retry++ }) { Text("Повторить") }
@@ -247,17 +254,18 @@ private fun ArticleContent(vm: GardenModel, id: String) {
         Gap(20)
     }
     Heading(species.name, species.latin.takeUnless { it.isBlank() || it.equals(species.name, true) })
+    if (loading && !species.complete) {
+        Gap(16)
+        ArticleSkeleton(header = false)
+        return
+    }
     if (species.complete) {
         TextBlock(Icons.Outlined.WaterDrop, "Когда поливать",
             species.water.ifBlank { "У этого вида нет указанного интервала. Выберите срок проверки при добавлении." })
         if (species.light.isNotBlank()) TextBlock(Icons.Outlined.WbSunny, "Условия", species.light)
     }
-    if (!loading || species.complete) {
-        Gap(20)
-        MjAction("Добавить в сад", {
-            vm.open("new/" + id)
-        }, Modifier.fillMaxWidth(), icon = Icons.Outlined.Add)
-    }
+    Gap(20)
+    MjAction("Добавить в сад", { vm.open("new/" + id) }, Modifier.fillMaxWidth(), icon = Icons.Outlined.Add)
     if (original.isNotBlank()) {
         TextBlock(Icons.Outlined.Grass, if (showTranslation) "О растении · автоперевод" else "О растении",
             if (showTranslation) translated else original)
@@ -272,9 +280,12 @@ private fun ArticleContent(vm: GardenModel, id: String) {
             }
             vm.translator.enabled && translated.isEmpty() && !loading -> {
                 Gap(8)
-                Text(if (translating && translateAttempt > 0) "Загрузка перевода…"
-                     else "Для первого перевода Google Translate загрузит модель по Wi-Fi (около 30 МБ).",
-                    color = palette.onSurfaceVariant, style = type.bodySmall)
+                if (translating) ParagraphSkeleton("Переводим описание на русский язык")
+                if (!translating || translateAttempt == 0) {
+                    Gap(8)
+                    Text("Для первого перевода Google Translate загрузит модель по Wi-Fi (около 30 МБ).",
+                        color = palette.onSurfaceVariant, style = type.bodySmall)
+                }
                 TextButton({ translateAttempt++ }, enabled = !translating || translateAttempt == 0) {
                     Text("Перевести с Google через любую сеть")
                 }

@@ -144,11 +144,18 @@ fun Portrait(species: Species?, photo: String?, modifier: Modifier, pending: Boo
     val remote = species?.photoUrl
     val model = if (!photo.isNullOrBlank()) File(if (pending) ctx.cacheDir else ctx.filesDir, photo) else remote
     when {
-        model != null -> AsyncImage(
-            model = model, contentDescription = null, modifier = modifier.clip(shapes.large),
-            contentScale = ContentScale.Crop, placeholder = local,
-            error = local ?: androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Outlined.Spa),
-        )
+        model != null -> Box(modifier.clip(shapes.large)) {
+            val pendingImage = remember(model) { androidx.compose.runtime.mutableStateOf(true) }
+            AsyncImage(
+                model = model, contentDescription = null, modifier = Modifier.matchParentSize(),
+                contentScale = ContentScale.Crop,
+                onLoading = { pendingImage.value = true },
+                onSuccess = { pendingImage.value = false },
+                onError = { pendingImage.value = false },
+                error = local ?: androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Outlined.Spa),
+            )
+            if (pendingImage.value) PhotoSkeleton(Modifier.matchParentSize())
+        }
         local != null -> Image(local, null, modifier, contentScale = ContentScale.Fit)
         else -> Box(modifier.clip(shapes.large).background(palette.primaryContainer), contentAlignment = Alignment.Center) {
             if (species != null && species.name.isNotBlank()) {

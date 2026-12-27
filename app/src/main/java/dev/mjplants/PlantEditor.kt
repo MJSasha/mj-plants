@@ -61,7 +61,9 @@ fun PlantEditor(vm: GardenModel, original: Plant?, species: Species?) {
     Page(if (creating) "Новое растение" else "Изменить растение", vm::back, action = {
         if (!creating) MjIconAction(Icons.Outlined.DeleteOutline, "Удалить растение", { confirmDelete = true })
     }) {
-        if (species == null && photo == null) {
+        if (picking) {
+            PhotoSkeleton(Modifier.align(Alignment.CenterHorizontally).size(144.dp))
+        } else if (species == null && photo == null) {
             SecondaryAction("Выбрать фото", Icons.Outlined.AddAPhoto, !picking, ::choosePhoto)
         } else {
             Box(Modifier.align(Alignment.CenterHorizontally), contentAlignment = Alignment.BottomEnd) {
@@ -74,7 +76,6 @@ fun PlantEditor(vm: GardenModel, original: Plant?, species: Species?) {
                 Text("Убрать фото")
             }
         }
-        if (picking) LinearProgressIndicator(Modifier.fillMaxWidth())
         Gap(18)
         MjField(name, { name = it.take(80) }, "Название", Modifier.fillMaxWidth().testTag("name").bringIntoViewRequester(invalidName),
             error = if (validate && name.isBlank()) "Введите название растения" else null,
@@ -112,7 +113,8 @@ fun PlantEditor(vm: GardenModel, original: Plant?, species: Species?) {
             ScheduleFields(feedDays, { feedDays = it }, feed, { feed = it }, validate, "feed", vm.today, invalidFood)
         }
         Gap(28)
-        MjAction(if (creating) "Добавить в сад" else "Сохранить", {
+        if (vm.busy) ActionSkeleton("Сохраняем растение")
+        else MjAction(if (creating) "Добавить в сад" else "Сохранить", {
             validate = true
             val waterInterval = days.validInterval()
             val foodInterval = feedDays.validInterval()
@@ -134,7 +136,7 @@ fun PlantEditor(vm: GardenModel, original: Plant?, species: Species?) {
                     target.bringIntoView()
                 }
             }
-        }, Modifier.fillMaxWidth().testTag("save"), enabled = !picking, loading = vm.busy)
+        }, Modifier.fillMaxWidth().testTag("save"), enabled = !picking)
     }
     if (confirmDelete && original != null) {
         AlertDialog(onDismissRequest = { confirmDelete = false },

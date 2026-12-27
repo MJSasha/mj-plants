@@ -37,7 +37,9 @@ internal fun Identify(vm: GardenModel) {
     val result = scan.prediction
     val error = scan.error
     Page("Определить по фото", vm::back) {
-        if (photo == null) {
+        if (scan.busy && photo == null) {
+            PhotoSkeleton(Modifier.align(Alignment.CenterHorizontally).size(212.dp))
+        } else if (photo == null) {
             Viewfinder()
         } else {
             Portrait(null, photo, Modifier.align(Alignment.CenterHorizontally).size(212.dp), pending = true)
@@ -45,12 +47,11 @@ internal fun Identify(vm: GardenModel) {
         Gap(22)
         Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
             when {
-                scan.busy -> {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Gap(16)
-                    Text("Сравниваю форму и цвет листьев…", style = type.bodyLarge)
+                scan.busy -> RecognitionSkeleton()
+                error != null -> {
+                    Text(error, style = type.bodyLarge, color = palette.error)
+                    if (photo != null) TextButton({ scan.analyze(null) }) { Text("Повторить распознавание") }
                 }
-                error != null -> Text(error, style = type.bodyLarge, color = palette.error)
                 result == null -> {
                     Text("Снимите одно растение", style = type.headlineSmall)
                     Gap(8)
