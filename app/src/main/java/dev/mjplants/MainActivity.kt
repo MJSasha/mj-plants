@@ -1,0 +1,167 @@
+package dev.mjplants
+
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import dev.mjbase.ui.*
+import dev.mjbase.ui.updates.MjUpdateHost
+import dev.mjbase.ui.updates.MjUpdatesPage
+import kotlinx.coroutines.delay
+import java.time.LocalDate
+
+class MainActivity : ComponentActivity() {
+    private val model by viewModels<GardenModel>()
+
+    // The first edition has one language, including MJ Base strings and Android pickers.
+    override fun attachBaseContext(base: Context) {
+        val config = Configuration(base.resources.configuration).apply { setLocale(russian) }
+        super.attachBaseContext(base.createConfigurationContext(config))
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (savedInstanceState == null && intent.action == TODAY) model.root("today")
+        val cold = mjColdStartupWindow(savedInstanceState != null)
+        setContent {
+            PlantsTheme(model.garden?.theme ?: Theme.System) {
+                var splash by remember { mutableStateOf(cold != null) }
+                var darkBackdrop by remember { mutableStateOf(splash) }
+                val colors = MaterialTheme.colorScheme
+                val light = !darkBackdrop && colors.background.luminance() > .5f
+                SideEffect {
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = light
+                        isAppearanceLightNavigationBars = light
+                    }
+                }
+                Box(Modifier.fillMaxSize().background(colors.background)) {
+                    val garden = model.garden
+                    if (garden != null) Plants(model, garden, !splash)
+                    else if (model.loadingFailed) Column(Modifier.align(Alignment.Center).padding(24.dp)) {
+                        Text("Не удалось открыть сад. Данные остались на устройстве.", color = colors.onBackground)
+                        Gap(16)
+                        MjAction("Повторить", model::load)
+                    } else if (!splash) CircularProgressIndicator(Modifier.align(Alignment.Center))
+                    if (splash) MjStartupBanner(
+                        MjStartupArtwork(R.drawable.startup_rear, R.drawable.startup_front, R.drawable.startup_brand,
+                            colorResource(R.color.graphite), colorResource(R.color.leaf), colorResource(R.color.sprout)),
+                        waiting = garden == null && !model.loadingFailed,
+                        windowReady = cold?.value ?: true,
+                        onDarkBackdropChanged = { darkBackdrop = it },
+                        onFinished = { splash = false; darkBackdrop = false },
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == TODAY) model.root("today")
+    }
+}
+
+private val destinations = listOf(
+    MjDestination("today", "Сегодня", Icons.Outlined.Today),
+    MjDestination("garden", "Мой сад", Icons.Outlined.Grass),
+    MjDestination("guide", "Справочник", Icons.AutoMirrored.Outlined.MenuBook),
+    MjDestination("settings", "Настройки", Icons.Outlined.Settings),
+)
+
+@Composable
+private fun Plants(vm: GardenModel, garden: Garden, ready: Boolean) {
+    LifecycleResumeEffect(vm) {
+        vm.today = LocalDate.now()
+        onPauseOrDispose { }
+    }
+    LaunchedEffect(vm) {
+        while (true) {
+            delay(30_000)
+            vm.today = LocalDate.now()
+        }
+    }
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(vm.notice) {
+        val notice = vm.notice ?: return@LaunchedEffect
+        val response = snackbar.showSnackbar(
+            notice.text, actionLabel = notice.undo?.let { "Отменить" }, duration = SnackbarDuration.Short,
+        )
+        if (response == SnackbarResult.ActionPerformed) notice.undo?.invoke()
+        if (vm.notice === notice) vm.notice = null
+    }
+    val state = rememberSaveableStateHolder()
+    val stack = vm.stack
+    val route = vm.route
+    val atRoot = stack.size == 1
+    val keyboard = LocalSoftwareKeyboardController.current
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    BackHandler(!atRoot || route != "today") { vm.back() }
+    MjUpdateHost(vm.updates, ready && route == "today" && !imeVisible && !vm.busy &&
+        !vm.offerReminder && vm.notice == null) { input ->
+        MjAppScaffold(
+            destinations, stack.first(), { keyboard?.hide(); vm.root(it) }, input,
+            navigationVisible = atRoot, swipeEnabled = atRoot && !vm.offerReminder,
+        ) { width ->
+            val wide = width >= 840.dp && LocalDensity.current.fontScale < 1.5f
+            val fullWidth = wide && route in listOf("guide", "garden")
+            MjBoundedPane(maxWidth = if (fullWidth) 1340.dp else 640.dp) {
+                state.SaveableStateProvider(route) {
+                    DisposableEffect(route) {
+                        onDispose { if (route !in vm.stack && !atRoot) state.removeState(route) }
+                    }
+                    val tail = route.substringAfter('/', "")
+                    val plant = garden.plants.find { it.id == tail }
+                    val kind = route.substringBefore('/')
+                    val species = vm.catalog[plant?.speciesId ?: tail]
+                    Box(Modifier.fillMaxSize().then(if (atRoot) Modifier else Modifier.mjScreenEntrance(route))) {
+                        when (kind) {
+                            "today" -> Today(vm, garden)
+                            "garden" -> GardenPage(vm, garden)
+                            "guide", "choose" -> Catalog(vm, kind == "choose", fullWidth)
+                            "settings" -> Settings(vm, garden)
+                            "updates" -> MjUpdatesPage(vm.updates, vm::back, "К настройкам")
+                            "sources" -> Sources(vm)
+                            "article" -> if (species != null) Article(vm, species)
+                            "new" -> PlantEditor(vm, null, species)
+                            else -> if (plant == null) LaunchedEffect(route) { vm.root("garden") }
+                            else when (kind) {
+                                "edit" -> PlantEditor(vm, plant, species)
+                                "plant" -> Details(vm, plant, species)
+                                "soil", "food" -> CarePage(vm, plant, species, kind == "soil")
+                                "history" -> History(vm, plant)
+                            }
+                        }
+                    }
+                }
+            }
+            if (vm.notice != null) {
+                SnackbarHost(snackbar, Modifier.fillMaxSize().wrapContentSize(Alignment.BottomCenter))
+            }
+        }
+    }
+    ReminderPrompt(vm)
+}

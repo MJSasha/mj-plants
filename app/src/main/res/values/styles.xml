@@ -1,0 +1,17 @@
+<resources>
+    <color name="graphite">#1E222D</color>
+    <color name="sprout">#C0F569</color>
+    <color name="leaf">#77B339</color>
+    <color name="olive">#406313</color>
+    <style name="PlantsWindowBase" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/graphite</item>
+        <item name="android:colorAccent">@color/sprout</item>
+    </style>
+    <style name="PlantsPickerLight" parent="android:style/Theme.Material.Light">
+        <item name="android:colorAccent">@color/olive</item>
+    </style>
+    <style name="PlantsPickerDark" parent="android:style/Theme.Material">
+        <item name="android:colorAccent">@color/sprout</item>
+    </style>
+    <style name="PlantsWindow" parent="PlantsWindowBase"/>
+</resources>

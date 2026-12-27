@@ -1,0 +1,186 @@
+package dev.mjplants
+
+import android.view.ContextThemeWrapper
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import dev.mjbase.ui.*
+import java.io.File
+
+val palette @Composable get() = MaterialTheme.colorScheme
+val type @Composable get() = MaterialTheme.typography
+val shapes @Composable get() = MaterialTheme.shapes
+
+internal fun plantsColors(dark: Boolean, sprout: Color, olive: Color): ColorScheme {
+    val base = if (dark) MjDefaults.darkColorScheme else MjDefaults.lightColorScheme
+    val bg = if (dark) Color(0xFF131710) else Color(0xFFF7F9F0)
+    val paper = if (dark) Color(0xFF20261C) else Color.White
+    val raised = if (dark) Color(0xFF2B3426) else Color(0xFFE5ECD9)
+    val ink = if (dark) Color(0xFFF4F7ED) else Color(0xFF1B2512)
+    val primary = if (dark) sprout else olive
+    val tonal = if (dark) Color(0xFF354C19) else Color(0xFFDCF4AC)
+    val muted = if (dark) Color(0xFFB9C3AE) else Color(0xFF4D5A42)
+    val onPrimary = if (dark) Color(0xFF1B3006) else Color.White
+    val water = if (dark) Color(0xFFA9CBFF) else Color(0xFF315B90)
+    return base.copy(
+        background = bg, onBackground = ink, surface = paper, onSurface = ink,
+        surfaceContainer = paper, surfaceContainerLow = paper, surfaceContainerLowest = bg,
+        surfaceContainerHigh = raised, surfaceContainerHighest = raised, surfaceVariant = raised,
+        onSurfaceVariant = muted, primary = primary, primaryContainer = tonal,
+        onPrimaryContainer = primary, onPrimary = onPrimary, secondary = primary,
+        onSecondary = onPrimary, secondaryContainer = tonal, onSecondaryContainer = primary,
+        tertiary = water, onTertiary = if (dark) Color(0xFF122842) else Color.White,
+        tertiaryContainer = if (dark) Color(0xFF213953) else Color(0xFFD9E8FF),
+        onTertiaryContainer = water,
+        outline = if (dark) Color(0xFF85947B) else Color(0xFF717E65),
+        outlineVariant = if (dark) Color(0xFF404A39) else Color(0xFFC5CEB8),
+        surfaceTint = primary, inverseSurface = ink, inverseOnSurface = bg,
+        inversePrimary = if (dark) olive else sprout,
+        surfaceDim = if (dark) bg else Color(0xFFDCE3D1),
+        surfaceBright = if (dark) Color(0xFF353F2F) else paper,
+        error = if (dark) Color(0xFFFFB2A6) else Color(0xFFA93628),
+    )
+}
+
+@Composable
+fun PlantsTheme(theme: Theme, content: @Composable () -> Unit) {
+    val sprout = colorResource(R.color.sprout)
+    val olive = colorResource(R.color.olive)
+    val lightColors = remember(sprout, olive) { plantsColors(false, sprout, olive) }
+    val darkColors = remember(sprout, olive) { plantsColors(true, sprout, olive) }
+    MjTheme(MjThemeMode.valueOf(theme.name), lightColors, darkColors, content)
+}
+
+@Composable
+fun pickerContext(): ContextThemeWrapper {
+    val context = LocalContext.current
+    val style = if (palette.background.luminance() < .5f) R.style.PlantsPickerDark else R.style.PlantsPickerLight
+    return remember(context, style) { ContextThemeWrapper(context, style) }
+}
+
+@Composable
+fun Gap(dp: Int) = Spacer(Modifier.height(dp.dp))
+
+@Composable
+fun Heading(text: String, subtitle: String? = null, add: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, Modifier.weight(1f).semantics { heading() }, style = type.headlineLarge)
+        if (add != null) MjIconAction(Icons.Outlined.Add, "Добавить растение", add,
+            Modifier.background(palette.primaryContainer, shapes.medium))
+    }
+    if (subtitle != null) {
+        Gap(6)
+        Text(subtitle, style = type.bodyLarge, color = palette.onSurfaceVariant)
+    }
+}
+
+@Composable
+fun Section(text: String) {
+    Gap(28)
+    Text(text, Modifier.semantics { heading() }, style = type.titleLarge, fontWeight = FontWeight.Medium)
+    Gap(12)
+}
+
+@Composable
+fun Page(
+    title: String, back: () -> Unit,
+    action: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            MjIconAction(Icons.AutoMirrored.Outlined.ArrowBack, "Назад", back)
+            Text(title, Modifier.weight(1f).padding(horizontal = 8.dp).semantics { heading() },
+                style = type.titleLarge, fontWeight = FontWeight.Medium)
+            action?.invoke()
+        }
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 28.dp), content = content)
+    }
+}
+
+@Composable
+fun Portrait(species: Species?, photo: String?, modifier: Modifier, pending: Boolean = false) {
+    val ctx = LocalContext.current
+    if (!photo.isNullOrBlank()) {
+        AsyncImage(
+            model = File(if (pending) ctx.cacheDir else ctx.filesDir, photo),
+            contentDescription = null, modifier = modifier.clip(shapes.large),
+            contentScale = ContentScale.Crop,
+            error = species?.let { painterResource(it.picture) },
+        )
+    } else if (species != null) {
+        Image(painterResource(species.picture), null, modifier, contentScale = ContentScale.Fit)
+    } else {
+        Box(modifier.clip(shapes.large).background(palette.primaryContainer), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Spa, null, Modifier.fillMaxSize(.6f), tint = palette.primary)
+        }
+    }
+}
+
+@Composable
+fun ListRow(
+    title: String, subtitle: String, onClick: (() -> Unit)? = null,
+    trailing: ImageVector? = if (onClick == null) null else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+    tint: Color = palette.onSurfaceVariant, leading: @Composable () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 80.dp)
+        .then(if (onClick == null) Modifier else Modifier.clip(shapes.medium).clickable(onClick = onClick)),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        leading()
+        Column(Modifier.weight(1f).padding(vertical = 14.dp)) {
+            Text(title, style = type.titleMedium)
+            Gap(4)
+            Text(subtitle, color = palette.onSurfaceVariant, style = type.bodyMedium)
+        }
+        if (trailing != null) Icon(trailing, null, tint = tint)
+    }
+    HorizontalDivider(color = palette.outlineVariant)
+}
+
+@Composable
+fun TextBlock(icon: ImageVector, title: String, body: String) {
+    Gap(24)
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Icon(icon, null, tint = palette.primary)
+        Column {
+            Text(title, style = type.titleMedium)
+            Gap(6)
+            Text(body, style = type.bodyLarge, color = palette.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+fun SecondaryAction(text: String, icon: ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
+    val colors = palette.copy(surface = palette.primaryContainer, onSurface = palette.onPrimaryContainer)
+    MaterialTheme(colorScheme = colors) {
+        MjAction(text, onClick, Modifier.fillMaxWidth().heightIn(min = 52.dp), secondary = true, enabled = enabled, icon = icon)
+    }
+}

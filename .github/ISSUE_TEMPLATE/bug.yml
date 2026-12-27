@@ -1,0 +1,25 @@
+name: Ошибка
+description: Сообщить о проблеме с уходом, напоминаниями или приложением
+body:
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Что случилось и какого результата вы ожидали?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как повторить?
+      description: Для напоминаний укажите часовой пояс и время последней проверки. Для ошибок в справочнике приложите ссылку на источник.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Версия MJ Plants, Android и модель устройства
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: Снимки и подробности
+      description: Скройте личные фотографии и содержимое других уведомлений.
