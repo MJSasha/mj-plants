@@ -1,6 +1,13 @@
 package dev.mjplants
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,17 +25,64 @@ import androidx.compose.ui.unit.dp
 import dev.mjbase.ui.MjAction
 import dev.mjbase.ui.MjIconAction
 
-private fun Plant.lastWaterText() = lastWater?.let { "Полив ${it.display()}" } ?: "Поливов пока нет"
+@Composable
+private fun WaterHistory(plant: Plant, today: LocalDate) {
+    val last = plant.lastWater
+    val ink = palette.tertiary
+    val large = LocalDensity.current.fontScale > 1.3f
+    Column(Modifier.fillMaxWidth().background(palette.tertiaryContainer, shapes.large)
+        .padding(16.dp).semantics(mergeDescendants = true) {}) {
+        if (last == null) {
+            Text("Поливов пока нет", color = ink, style = type.titleMedium)
+            return@Column
+        }
+        val days = ChronoUnit.DAYS.between(last, today).coerceAtLeast(0)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(32.dp).background(ink, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.WaterDrop, null, Modifier.size(20.dp), tint = palette.onTertiary)
+            }
+            val bg = palette.tertiaryContainer
+            Canvas(Modifier.weight(1f).height(32.dp)) {
+                val mid = size.height / 2
+                drawLine(ink.copy(alpha = .45f), Offset(0f, mid), Offset(size.width, mid), 1.dp.toPx())
+                if (days in 2..(size.width / 14.dp.toPx()).toLong()) {
+                    for (i in 1 until days) {
+                        val point = Offset(size.width * i / days, mid)
+                        drawCircle(bg, 6.dp.toPx(), point)
+                        drawCircle(ink, 4.dp.toPx(), point)
+                    }
+                }
+            }
+            Box(Modifier.size(32.dp).background(palette.surface, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Today, null, Modifier.size(20.dp), tint = ink)
+            }
+        }
+        Gap(10)
+        val date = last.display(if (last.year == today.year) "d MMMM" else "d MMMM yyyy")
+        val start = "Полив $date"
+        val end = "Сегодня, ${today.display()}"
+        if (large) {
+            Text(start, color = ink, style = type.bodyMedium)
+            Text(end, color = ink, style = type.bodyMedium)
+        } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(start, Modifier.weight(1f), color = ink, style = type.bodyMedium)
+            Text(end, Modifier.weight(1f), color = ink, style = type.bodyMedium, textAlign = TextAlign.End)
+        }
+        if (days > 0) {
+            Gap(4)
+            Text("После полива прошло ${days.toInt().daysLabel()}", color = ink, style = type.bodySmall)
+        }
+    }
+}
 
 @Composable
 fun Details(vm: GardenModel, plant: Plant, species: Species?) {
     Page("Мой сад", vm::back, action = {
         MjIconAction(Icons.Outlined.Edit, "Изменить растение", { vm.open("edit/${plant.id}") })
     }) {
-        Portrait(species, plant.photo, Modifier.fillMaxWidth().height(240.dp)
-            .background(palette.surfaceContainerHigh, shapes.extraLarge).padding(6.dp))
+        Portrait(species, plant.photo, Modifier.fillMaxWidth().height(240.dp))
         Gap(20)
-        Heading(plant.name, listOfNotNull(plant.place.takeIf(String::isNotBlank), species?.latin)
+        Heading(plant.name, listOfNotNull(plant.place.takeIf(String::isNotBlank), species?.latin?.takeIf { it.isNotBlank() })
             .joinToString(" · ").ifEmpty { null })
         Gap(16)
         Text("Проверка грунта · ${plant.check.relative(vm.today)}", style = type.bodyMedium, color = palette.tertiary)
@@ -53,14 +107,15 @@ fun Details(vm: GardenModel, plant: Plant, species: Species?) {
 @Composable
 fun CarePage(vm: GardenModel, plant: Plant, species: Species?, soil: Boolean) {
     Page(if (soil) "Проверка грунта" else "Подкормка", vm::back) {
-        Portrait(species, plant.photo, Modifier.align(Alignment.CenterHorizontally)
-            .sizeIn(maxWidth = 280.dp).fillMaxWidth().aspectRatio(1f))
+        Portrait(species, plant.photo, Modifier.fillMaxWidth().height(if (soil) 218.dp else 360.dp),
+            use = if (soil) PortraitUse.Soil else PortraitUse.Garden)
         Gap(20)
-        Heading(plant.name, listOfNotNull(plant.place.takeIf(String::isNotBlank),
-            plant.lastWaterText().takeIf { soil }).joinToString(" · ").ifEmpty { null })
+        Heading(plant.name, plant.place.ifBlank { null })
         if (soil) {
+            Gap(18)
+            WaterHistory(plant, vm.today)
             Section("Грунт просох?")
-            Text(species?.water?.takeIf { it.isNotBlank() } ?: "Сверьтесь с требованиями вашего растения. Если грунт ещё влажный, перенесите проверку.",
+            Text("Потрогайте землю в горшке. Отметьте полив, только если уже полили растение.",
                 color = palette.onSurfaceVariant)
         } else {
             Gap(24)
@@ -76,16 +131,17 @@ fun CarePage(vm: GardenModel, plant: Plant, species: Species?, soil: Boolean) {
             enabled = !vm.busy) { vm.record(plant, if (soil) ResultKind.Damp else ResultKind.Later) }
         if (soil) {
             Gap(8)
-            Text("Если влажно, проверим через ${plant.dampDelay.daysLabel()}", Modifier.fillMaxWidth(),
+            Text("Если влажно, проверим снова ${vm.today.plusDays(plant.dampDelay.toLong()).display()}", Modifier.fillMaxWidth(),
                 color = palette.onSurfaceVariant, style = type.bodyMedium, textAlign = TextAlign.Center)
         }
     }
 }
 
-private val ResultKind.icon: ImageVector get() = when (this) {
+internal val ResultKind.icon: ImageVector get() = when (this) {
     ResultKind.Water -> Icons.Outlined.WaterDrop
     ResultKind.Feed -> Icons.Outlined.FilterVintage
-    else -> Icons.Outlined.Schedule
+    ResultKind.Later -> Icons.Outlined.Today
+    ResultKind.Damp -> Icons.Outlined.Schedule
 }
 
 @Composable

@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
@@ -171,9 +172,40 @@ private fun Plants(vm: GardenModel, garden: Garden, ready: Boolean) {
                 }
             }
             if (vm.notice != null) {
-                SnackbarHost(snackbar, Modifier.fillMaxSize().wrapContentSize(Alignment.BottomCenter))
+                SnackbarHost(snackbar, Modifier.fillMaxSize().wrapContentSize(Alignment.BottomCenter)) { data ->
+                    val current = vm.notice
+                    if (current?.kind == null) Snackbar(data)
+                    else CareConfirmation(current, data)
+                }
             }
         }
     }
     ReminderPrompt(vm)
+}
+
+@Composable
+private fun CareConfirmation(notice: Notice, data: SnackbarData) {
+    val kind = checkNotNull(notice.kind)
+    val water = kind == ResultKind.Water
+    val large = LocalDensity.current.fontScale > 1.3f
+    Surface(Modifier.padding(12.dp).widthIn(max = 560.dp).fillMaxWidth(), shape = shapes.large,
+        color = palette.inverseSurface, contentColor = palette.inverseOnSurface) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(40.dp).background(if (water) palette.tertiaryContainer else palette.primaryContainer,
+                    CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(kind.icon, null, tint = if (water) palette.tertiary else palette.primary)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(notice.text, style = type.titleSmall)
+                    Gap(2)
+                    Text(notice.detail, style = type.bodySmall)
+                }
+                if (!large) TextButton(data::performAction) { Text("Отменить", color = palette.inversePrimary) }
+            }
+            if (large) TextButton(data::performAction, Modifier.align(Alignment.End)) {
+                Text("Отменить", color = palette.inversePrimary)
+            }
+        }
+    }
 }

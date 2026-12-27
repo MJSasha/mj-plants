@@ -84,15 +84,21 @@ internal fun ArticleSkeleton(header: Boolean) {
             Line(.73f, 30, true)
             Line(.46f)
         }
-        repeat(2) {
-            Gap(4)
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                MjSkeletonBlock(Modifier.size(24.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Line(if (it == 0) .55f else .36f, 18, true)
-                    Line(.95f)
-                    Line(.76f)
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            repeat(3) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Line(.72f)
+                    Line(.88f, 18, true)
                 }
+            }
+        }
+        Gap(16)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            MjSkeletonBlock(Modifier.size(40.dp), shapes.extraLarge)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Line(.55f, 18, true)
+                Line(.95f)
+                Line(.76f)
             }
         }
         Gap(4)

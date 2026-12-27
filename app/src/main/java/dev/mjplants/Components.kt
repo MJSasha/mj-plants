@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -137,31 +138,62 @@ internal fun Context.loadArtwork(): Map<String, Int> = listOf(
     R.drawable.anthurium_andraeanum,
 ).associateBy(resources::getResourceEntryName)
 
+enum class PortraitUse { Garden, Card, Soil, Article, Thumbnail }
+
+private fun Species.artwork(use: PortraitUse): Int? {
+    if (use == PortraitUse.Thumbnail) return null
+    if (use == PortraitUse.Article) {
+        return if (id == "anthurium_andraeanum") R.drawable.anthurium_banner else null
+    }
+    return when (id) {
+        "monstera_deliciosa" -> if (use == PortraitUse.Soil) R.drawable.soil_banner else R.drawable.pot_monstera
+        "phalaenopsis" -> R.drawable.pot_orchid
+        "ficus_elastica" -> R.drawable.pot_ficus
+        "aloe_vera" -> R.drawable.pot_aloe
+        else -> null
+    }
+}
+
 @Composable
-fun Portrait(species: Species?, photo: String?, modifier: Modifier, pending: Boolean = false, fit: Boolean = false) {
+fun Portrait(
+    species: Species?, photo: String?, modifier: Modifier, pending: Boolean = false, fit: Boolean = false,
+    use: PortraitUse = PortraitUse.Garden,
+    placeholder: (@Composable (Modifier) -> Unit)? = null,
+) {
     val ctx = LocalContext.current
     val artwork = (ctx.applicationContext as PlantsApp).botanicalArt
-    val local = artwork[species?.id]?.let { painterResource(it) }
+    val local = species?.artwork(use)
+    val illustration = artwork[species?.id]
+    val personal = photo?.takeIf { it.isNotBlank() }?.let { File(if (pending) ctx.cacheDir else ctx.filesDir, it) }
     val remote = species?.photoUrl
-    val model = if (!photo.isNullOrBlank()) File(if (pending) ctx.cacheDir else ctx.filesDir, photo) else remote
+    val failedPhoto = remember(personal) { mutableStateOf(false) }
+    val failedRemote = remember(remote) { mutableStateOf(false) }
+    val model = personal?.takeUnless { failedPhoto.value } ?: remote?.takeUnless { failedRemote.value }
+    val bounds = when (use) {
+        PortraitUse.Card -> modifier
+        PortraitUse.Article, PortraitUse.Soil -> modifier.clip(shapes.extraLarge)
+        else -> modifier.clip(shapes.large)
+    }
     when {
-        model != null -> Box(modifier.clip(shapes.large)) {
-            val pendingImage = remember(model) { androidx.compose.runtime.mutableStateOf(true) }
+        model != null -> Box(bounds) {
+            val pendingImage = remember(model) { mutableStateOf(true) }
             AsyncImage(
                 model = model, contentDescription = null, modifier = Modifier.matchParentSize(),
                 contentScale = if (fit) ContentScale.Fit else ContentScale.Crop,
                 onLoading = { pendingImage.value = true },
                 onSuccess = { pendingImage.value = false },
-                onError = { pendingImage.value = false },
-                error = local ?: androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Outlined.Spa),
+                onError = { if (model is File) failedPhoto.value = true else failedRemote.value = true },
             )
             if (pendingImage.value) PhotoSkeleton(Modifier.matchParentSize())
         }
-        local != null -> Image(local, null, modifier, contentScale = ContentScale.Fit)
-        else -> Box(modifier.clip(shapes.large).background(palette.primaryContainer), contentAlignment = Alignment.Center) {
+        local != null -> Image(painterResource(local), null, bounds, contentScale = ContentScale.Crop)
+        illustration != null -> Image(painterResource(illustration), null, bounds, contentScale = ContentScale.Fit)
+        use == PortraitUse.Article -> Unit
+        placeholder != null -> placeholder(bounds)
+        else -> Box(bounds.background(palette.primaryContainer), contentAlignment = Alignment.Center) {
             if (species != null && species.name.isNotBlank()) {
                 Text(species.name.take(1).uppercase(), style = type.headlineLarge, color = palette.onPrimaryContainer)
-            } else Icon(Icons.Outlined.Spa, null, Modifier.fillMaxSize(.6f), tint = palette.primary)
+            } else Icon(Icons.Outlined.Spa, null, Modifier.fillMaxSize(.55f), tint = palette.primary)
         }
     }
 }

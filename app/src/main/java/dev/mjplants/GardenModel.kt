@@ -16,7 +16,9 @@ import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
 
-data class Notice(val text: String, val undo: (() -> Unit)? = null)
+data class Notice(
+    val text: String, val kind: ResultKind? = null, val detail: String = "", val undo: (() -> Unit)? = null,
+)
 
 class GardenModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     private val app = application as PlantsApp
@@ -27,7 +29,7 @@ class GardenModel(application: Application, private val saved: SavedStateHandle)
     val updates = MjUpdateManager(app, viewModelScope)
     val directory get() = app.directory
     val catalog = mutableStateMapOf<String, Species>()
-    val translator by lazy { GuideTranslator(app.translateGuide) }
+    internal val translator by lazy { app.createTranslator() }
 
     override fun onCleared() {
         translator.close()
@@ -39,12 +41,13 @@ class GardenModel(application: Application, private val saved: SavedStateHandle)
 
     fun rememberSpecies(item: Species) {
         val previous = catalog[item.id]
-        if (previous?.complete == true && !item.complete) {
-            if (item.name.any { it in 'А'..'я' }) catalog[item.id] = previous.copy(name = item.name)
-            return
-        }
-        val local = previous?.name?.takeIf { name -> name.any { it in 'А'..'я' || it == 'ё' } }
-        catalog[item.id] = if (local == null) item else item.copy(name = local)
+        val data = if (previous?.complete == true && !item.complete) previous else item
+        val title = listOfNotNull(item, previous).filter { it.name.hasRussian() }.minByOrNull { it.autoName }
+        catalog[item.id] = data.copy(
+            name = title?.name ?: data.name,
+            autoName = title?.autoName ?: data.autoName,
+            latin = data.latin.ifBlank { item.latin.ifBlank { previous?.latin.orEmpty() } },
+        )
     }
     var garden by mutableStateOf<Garden?>(null)
         private set
@@ -146,16 +149,23 @@ class GardenModel(application: Application, private val saved: SavedStateHandle)
 
     fun record(plant: Plant, kind: ResultKind) {
         if (busy || route.substringAfter('/') != plant.id) return
-        val result = plant.record(kind, LocalDateTime.now())
+        val now = LocalDateTime.now()
+        val result = plant.record(kind, now)
         val message = when (kind) {
             ResultKind.Water -> "Полив сохранён"
-            ResultKind.Damp -> "Следующая проверка ${result.check.display()}"
+            ResultKind.Damp -> "Грунт ещё влажный"
             ResultKind.Feed -> "Подкормка сохранена"
-            ResultKind.Later -> "Подкормка перенесена на завтра"
+            ResultKind.Later -> "Подкормка отложена"
         }
         change(after = {
+            today = now.toLocalDate()
             stack = stack.dropLast(1)
-            notice = Notice(message) {
+            val detail = when (kind) {
+                ResultKind.Water, ResultKind.Damp -> "Следующая проверка ${result.check.display()}"
+                ResultKind.Feed -> "${plant.name} · Сегодня"
+                ResultKind.Later -> "Напомним завтра"
+            }
+            notice = Notice(message, kind, detail) {
                 change { current ->
                     if (result in current.plants) current.save(plant) else current
                 }

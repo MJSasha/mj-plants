@@ -25,7 +25,7 @@ open class PlantsApp : Application() {
     open val directory by lazy { PlantDirectory(File(cacheDir, "plant-api")) }
     internal open val plantNet by lazy { PlantNet() }
     internal open val plantNetKey by lazy { PlantNetKey(this) }
-    open val translateGuide = true
+    internal open fun createTranslator() = GuideTranslator(true)
     val botanicalArt by lazy { loadArtwork() }
 }
 

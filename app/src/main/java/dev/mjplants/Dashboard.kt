@@ -70,8 +70,8 @@ fun Today(vm: GardenModel, garden: Garden) {
             Heading("Сегодня", today.display("EEEE, d MMMM").replaceFirstChar { it.titlecase(russian) }) {
                 vm.open("choose")
             }
-            Gap(24)
-            Overview(due)
+            Gap(20)
+            Overview(due, vm.notice?.kind == ResultKind.Water)
         }
         if (due.isNotEmpty()) {
             item("due") { Section("Нужен уход") }
@@ -85,7 +85,7 @@ fun Today(vm: GardenModel, garden: Garden) {
 }
 
 @Composable
-private fun Overview(due: List<Task>) {
+private fun Overview(due: List<Task>, watered: Boolean) {
     val title = when {
         due.isEmpty() -> ""
         due.all { it.care == Care.Soil } -> "Проверка грунта"
@@ -93,16 +93,21 @@ private fun Overview(due: List<Task>) {
         else -> "Проверка грунта\nи подкормка"
     }
     Box(Modifier.fillMaxWidth().clip(shapes.extraLarge)) {
-        Image(painterResource(R.drawable.dew), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        Crossfade(watered, Modifier.matchParentSize(), animationSpec = tween(
+            if (ValueAnimator.areAnimatorsEnabled()) 220 else 0, easing = LinearOutSlowInEasing,
+        ), label = "Полив") { saved ->
+            Image(painterResource(if (saved) R.drawable.water_banner else R.drawable.dew), null,
+                Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
         Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
             0f to Color(0xE0111C09), .52f to Color(0x900D1806), 1f to Color(0x140D1607),
         )))
         Crossfade(due.size to title, animationSpec = tween(if (ValueAnimator.areAnimatorsEnabled()) 220 else 0,
             easing = LinearOutSlowInEasing), label = "План на сегодня") { (count, summary) ->
-            Column(Modifier.heightIn(min = 194.dp).padding(22.dp), verticalArrangement = Arrangement.Center) {
+            Column(Modifier.heightIn(min = if (count > 1) 160.dp else 138.dp).padding(horizontal = 22.dp, vertical = 16.dp), verticalArrangement = Arrangement.Center) {
                 if (count == 0) {
-                    Icon(Icons.Outlined.Done, null, Modifier.size(38.dp), tint = colorResource(R.color.sprout))
-                    Gap(18)
+                    Icon(Icons.Outlined.Done, null, Modifier.size(28.dp), tint = colorResource(R.color.sprout))
+                    Gap(4)
                     Text("На сегодня\nвсё", style = type.headlineLarge, color = Color.White)
                 } else {
                     Text(count.tasksLabel(), fontSize = 40.sp, lineHeight = 48.sp,
@@ -177,9 +182,9 @@ fun GardenPage(vm: GardenModel, garden: Garden) {
         }
         items(list, key = { it.id }) { plant ->
             MjCard({ vm.open("plant/${plant.id}") }, Modifier.fillMaxWidth()) {
+                Portrait(vm.profile(plant), plant.photo, Modifier.fillMaxWidth().aspectRatio(180f / 174f),
+                    use = PortraitUse.Card)
                 Column(Modifier.padding(12.dp)) {
-                    Portrait(vm.profile(plant), plant.photo, Modifier.fillMaxWidth().height(152.dp))
-                    Gap(8)
                     Text(plant.name, style = type.titleMedium)
                     if (plant.place.isNotBlank()) Text(plant.place, style = type.bodyMedium, color = palette.onSurfaceVariant)
                     Gap(4)
@@ -190,11 +195,22 @@ fun GardenPage(vm: GardenModel, garden: Garden) {
                         val task = if (next.care == Care.Soil) "Грунт" else "Подкормка"
                         "$task · ${next.date.relative(vm.today)}"
                     }
-                    Text(label, style = type.bodyMedium, color = when {
-                        next.date > vm.today -> palette.onSurfaceVariant
+                    val due = next.date <= vm.today
+                    val tint = when {
+                        !due -> palette.onSurfaceVariant
                         next.care == Care.Soil -> palette.tertiary
                         else -> palette.primary
-                    })
+                    }
+                    val icon = when {
+                        !due -> Icons.Outlined.Schedule
+                        next.care == Care.Soil -> Icons.Outlined.WaterDrop
+                        else -> Icons.Outlined.FilterVintage
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Icon(icon, null, Modifier.size(16.dp), tint = tint)
+                        Text(label, style = type.bodyMedium, color = tint,
+                            fontWeight = if (due) FontWeight.Medium else FontWeight.Normal)
+                    }
                     Gap(4)
                 }
             }

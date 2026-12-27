@@ -6,6 +6,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,15 +30,24 @@ private val client by lazy {
         .callTimeout(12, TimeUnit.SECONDS).build()
 }
 
-private fun download(url: String): String {
+private suspend fun download(url: String): String = suspendCancellableCoroutine { continuation ->
     val request = Request.Builder().url(url).header("Accept", "application/json")
-        .header("User-Agent", "MJPlants/1.2 (https://github.com/MJSasha/mj-plants)").build()
-    client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-        val source = checkNotNull(response.body).source()
-        if (source.request(MAX_BYTES + 1)) throw IOException("Response too large")
-        return source.readUtf8()
-    }
+        .header("User-Agent", "MJPlants/1.4 (https://github.com/MJSasha/mj-plants)").build()
+    val call = client.newCall(request)
+    continuation.invokeOnCancellation { call.cancel() }
+    call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) = continuation.resumeWith(Result.failure(e))
+        override fun onResponse(call: Call, response: Response) {
+            continuation.resumeWith(runCatching {
+                response.use {
+                    if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+                    val source = checkNotNull(it.body).source()
+                    if (source.request(MAX_BYTES + 1)) throw IOException("Response too large")
+                    source.readUtf8()
+                }
+            })
+        }
+    })
 }
 
 data class DirectoryResult<T>(val data: T, val stale: Boolean = false)
@@ -43,7 +57,7 @@ private data class Taxon(val latin: String, val local: String)
 // Only validated API responses go into the OS-evictable cache. A failed refresh keeps the old file.
 class PlantDirectory(
     private val folder: File,
-    private val fetch: (String) -> String = ::download,
+    private val fetch: suspend (String) -> String = ::download,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private fun file(url: String) = File(folder, UUID.nameUUIDFromBytes(url.toByteArray()).toString())
@@ -107,28 +121,59 @@ class PlantDirectory(
     suspend fun localName(latin: String) = withContext(Dispatchers.IO) {
         if (latin.isBlank()) return@withContext null
         taxa(latin.lowercase(), false).find {
-            it.latin.equals(latin, true) && it.local.any { ch -> ch in 'А'..'я' || ch == 'Ё' || ch == 'ё' }
+            it.latin.equals(latin, true) && it.local.hasRussian()
         }?.local
     }
 
-    suspend fun search(query: String, page: Int = 0, force: Boolean = false, all: Boolean = false) = withContext(Dispatchers.IO) {
+    suspend fun search(
+        query: String, page: Int = 0, force: Boolean = false, all: Boolean = false, english: String? = null,
+    ) = withContext(Dispatchers.IO) {
         val input = query.trim().lowercase().ifBlank { if (all) "" else "houseplant" }
-        val names = if (input.any { it in 'а'..'я' || it == 'ё' }) taxa(input, force) else emptyList()
-        val term = names.firstOrNull()?.latin ?: input
+        val names = if (query.isBlank()) emptyList() else optional {
+            withTimeoutOrNull(4_000) { taxa(input, force) }
+        }.orEmpty()
+        // A fuzzy iNaturalist hit alone is not evidence that this is the requested species.
+        val scientific = if (input.hasRussian()) names.firstOrNull {
+            it.local.lowercase().replace('ё', 'е').startsWith(input.replace('ё', 'е')) && it.latin.isNotBlank()
+        }?.latin else null
+        val translated = english?.trim()?.lowercase()?.removePrefix("the ")?.removePrefix("a ")?.removePrefix("an ")
+        val term = translated?.takeIf { input.hasRussian() && it.isNotBlank() } ?: scientific ?: input
+        val primary = optional { catalog(input, term, names, page, force) }
+        if (scientific == null || scientific.equals(term, true) || page != 0 ||
+            primary?.data?.items?.any { it.latin.equals(scientific, true) } == true
+        ) return@withContext primary ?: throw IOException("Catalog unavailable")
+
+        // A common English name can miss the taxon entirely. Add only the verified hit.
+        val botanical = optional { catalog(input, scientific, names, 0, force) }
+        val exact = botanical?.data?.items.orEmpty().filter { it.latin.equals(scientific, true) }
+        if (primary == null && botanical == null) throw IOException("Catalog unavailable")
+        DirectoryResult(
+            DirectoryPage((exact + primary?.data?.items.orEmpty()).distinctBy { it.id }, primary?.data?.more == true),
+            primary?.stale != false || (exact.isNotEmpty() && botanical?.stale == true),
+        )
+    }
+
+    private suspend fun catalog(
+        input: String, term: String, names: List<Taxon>, page: Int, force: Boolean,
+    ): DirectoryResult<DirectoryPage> {
         val url = "$HUB/catalog".toHttpUrl().newBuilder()
             .addQueryParameter("domain", "tree").apply { if (term.isNotBlank()) addQueryParameter("q", term.lowercase()) }
             .addQueryParameter("locale", "en").addQueryParameter("page", page.toString())
             .addQueryParameter("size", "24").build().toString()
-        request(url, 6, force) { root ->
+        return request(url, 6, force) { root ->
             val array = root.getJSONArray("content")
             val items = List(array.length()) { array.getJSONObject(it) }.mapNotNull { item ->
                 val id = item.speciesId() ?: return@mapNotNull null
                 val title = item.text("title").ifBlank { return@mapNotNull null }
-                val local = names.firstOrNull { it.latin.equals(id.replace('_', ' '), true) }?.local.orEmpty()
-                Species(id, local.ifBlank { title }, if (local.isBlank()) "" else id.replace('_', ' ').replaceFirstChar { it.uppercase() },
-                    aliases = title, tip = item.text("summary"), photoUrl = item.thumbnail())
+                val scientific = item.optJSONObject("attributes")?.text("scientificName").orEmpty()
+                val match = names.find { it.latin.equals(scientific.ifEmpty { id.replace('_', ' ') }, true) }
+                val local = match?.local?.takeIf { it.hasRussian() }
+                Species(id, local ?: title, scientific.ifEmpty { match?.latin.orEmpty() },
+                    tip = item.text("summary"), photoUrl = item.thumbnail(), sourceName = title)
             }.distinctBy { it.id }.sortedByDescending {
                 when {
+                    it.name.equals(input, true) && input.hasRussian() -> 7
+                    it.latin.equals(term, true) -> 6
                     it.id.replace('_', ' ').equals(term, true) -> 5
                     it.name.equals(input, true) -> 4
                     it.id.startsWith(term.lowercase().replace(' ', '_')) && it.photoUrl != null -> 3
@@ -157,7 +202,7 @@ class PlantDirectory(
                 val data = JSONObject(file.readText())
                 data.speciesId()?.let { profiles.add(data.profile(it)) }
                 if (data.has("results")) data.taxa().forEach {
-                    if (it.local.any { ch -> ch in 'А'..'я' || ch == 'ё' }) names[it.latin.lowercase()] = it.local
+                    if (it.local.hasRussian()) names[it.latin.lowercase()] = it.local
                 }
             } catch (_: Exception) { /* Ignore partial or evicted responses. */ }
         }
@@ -201,11 +246,18 @@ internal fun JSONObject.profile(id: String): Species {
     val env = attributes?.optJSONObject("environmentProfile")
     val water = attributes?.optJSONObject("careProfile").range("wateringIntervalDays", 1..365)
     val lux = env.range("idealLux", 1..200000)
-    val light = listOfNotNull(
-        lux?.let { "Освещённость ${it.label()} лк" },
-        env.range("temperatureC", -60..70)?.let { "Температура ${it.label()} °C" },
-        env.range("humidityPercent", 0..100)?.let { "Влажность воздуха ${it.label()} %" },
-    ).joinToString("\n")
+    val temp = env.range("temperatureC", -60..70)
+    val humidity = env.range("humidityPercent", 0..100)
+    val conditions = listOfNotNull(
+        lux?.let {
+            val value = if (it.first % 1000 == 0 && it.last % 1000 == 0) {
+                (it.first / 1000..it.last / 1000).label() + " тыс. лк"
+            } else it.label() + " лк"
+            "Свет" to value
+        },
+        temp?.let { "Температура" to "${it.label()} °C" },
+        humidity?.let { "Влажность" to "${it.label()} %" },
+    )
     val questions = optJSONArray("qaPairs")
     val guidance = (0 until (questions?.length() ?: 0)).firstNotNullOfOrNull { index ->
         val pair = questions?.optJSONObject(index)
@@ -215,7 +267,7 @@ internal fun JSONObject.profile(id: String): Species {
         } else null
     }
     val summary = guidance ?: text("summary").ifBlank { attributes?.optJSONObject("llmSummary")?.text("en").orEmpty() }
-    require(water != null || light.isNotBlank() || summary.isNotBlank())
+    require(water != null || conditions.isNotEmpty() || summary.isNotBlank())
     return Species(
         id = id, name = text("title"), latin = attributes?.text("scientificName").orEmpty(),
         aliases = optJSONArray("aliases")?.join(" ").orEmpty(),
@@ -225,11 +277,8 @@ internal fun JSONObject.profile(id: String): Species {
             lux.first >= 25000 -> "sun"
             else -> "bright"
         },
-        light = light, days = water?.first,
-        water = water?.let {
-            val interval = if (it.first == it.last) it.first.daysLabel() else "${it.first}–${it.last.daysLabel()}"
-            "Ориентир между поливами — $interval. Сначала проверьте грунт. Если он ещё влажный, отложите полив."
-        }.orEmpty(),
+        days = water?.first, conditions = conditions,
+        interval = water?.let { if (it.first == it.last) it.first.daysLabel() else "${it.first}–${it.last.daysLabel()}" }.orEmpty(),
         tip = summary, photoUrl = thumbnail(), complete = true,
     )
 }

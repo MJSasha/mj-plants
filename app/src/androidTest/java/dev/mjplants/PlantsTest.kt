@@ -8,10 +8,15 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.runner.AndroidJUnitRunner
 import dev.mjbase.ui.MjDefaults
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
@@ -32,7 +37,8 @@ private const val EXAMPLE_RESULT = """{"results":[
 class TestApplication : PlantsApp() {
     // A test run must never replace a personal collection or cancel the user's real alarm.
     override val store by lazy { GardenStore(this, AtomicFile(File(cacheDir, "test-garden.json"))) { _, _ -> } }
-    override val translateGuide = false
+    internal var engine: TranslationEngine? = null
+    override fun createTranslator() = engine?.let { GuideTranslator(true, it) } ?: GuideTranslator(false)
     override val plantNetKey by lazy { PlantNetKey(this, "mjplants.test.plantnet") }
     val requests = java.util.concurrent.atomic.AtomicInteger()
     @Volatile var status = 200
@@ -63,7 +69,19 @@ class TestApplication : PlantsApp() {
     }) }
 }
 
+internal const val ANTHURIUM = """{"id":"species_anthurium_andraeanum","domain":"tree","title":"Антуриум Андре",
+    "summary":"Поливайте, когда верхний слой почвы подсохнет. Держите растение при ярком рассеянном свете.",
+    "attributes":{"scientificName":"Anthurium andraeanum","careProfile":{"wateringIntervalDays":{"min":5,"max":7}},
+        "environmentProfile":{"idealLux":{"min":10000,"max":20000},"temperatureC":{"min":18,"max":27},
+        "humidityPercent":{"min":60,"max":80}}}}"""
+
 private fun exampleResponse(url: String): String {
+    if ("/species_anthurium_andraeanum?" in url) return ANTHURIUM
+    if ("q=rose" in url || "/species_rosa_canina?" in url) {
+        val rose = """{"id":"species_rosa_canina","domain":"tree","title":"Dog rose","summary":"Water regularly",
+            "attributes":{"scientificName":"Rosa canina"}}"""
+        return if ("/catalog?" in url) """{"content":[$rose],"totalPages":1}""" else rose
+    }
     if ("q=nothing" in url) return """{"content":[],"totalPages":0}"""
     if ("inaturalist.org" in url) return """{"results":[{"name":"Aloe vera","preferred_common_name":"Алоэ вера"}]}"""
     val aloe = "aloe" in url
@@ -94,6 +112,7 @@ class PlantsTest {
     }
 
     @After fun close() {
+        app.engine = null
         app.uploadGate?.countDown()
         if (::activity.isInitialized) activity.close()
     }
@@ -408,7 +427,7 @@ class PlantsTest {
         val api = PlantDirectory(folder, { response })
         val first = api.detail(id).data
         assertEquals(7, first.days)
-        assertTrue(first.light.contains("7000–14500"))
+        assertTrue(first.conditions.single().second.contains("7000–14500"))
         assertEquals(first, api.recent().single())
         response = exampleResponse("aloe")
         val expired = PlantDirectory(folder, { response }, { System.currentTimeMillis() + 25 * 3600000L })
@@ -422,6 +441,16 @@ class PlantsTest {
         assertEquals(plant, app.store.read().plants.single())
     }
 
+    @Test fun articleUsesOnlyValidStructuredValues() {
+        val data = org.json.JSONObject(ANTHURIUM)
+        val profile = data.profile("anthurium_andraeanum")
+        assertEquals("5–7 дней", profile.interval)
+        assertEquals(listOf("10–20 тыс. лк", "18–27 °C", "60–80 %"), profile.conditions.map { it.second })
+        data.getJSONObject("attributes").getJSONObject("environmentProfile")
+            .getJSONObject("humidityPercent").put("max", 101)
+        assertEquals(2, data.profile(profile.id).conditions.size)
+    }
+
     @Test fun invalidIntervalsAndUntrustedImagesAreIgnored() {
         val entry = org.json.JSONObject(exampleResponse("aloe"))
         entry.put("thumbnailUrl", "https://example.org/private.webp")
@@ -430,7 +459,7 @@ class PlantsTest {
         val plant = entry.profile("aloe_vera")
         assertNull(plant.days)
         assertNull(plant.photoUrl)
-        assertTrue(plant.water.isEmpty())
+        assertTrue(plant.interval.isEmpty())
     }
 
     @Test fun russianTitleIsRestoredFromCachedApiResponses() = runBlocking {
@@ -525,6 +554,34 @@ class PlantsTest {
         assertEquals(plant.copy(days = 8), app.store.read().plants.single())
     }
 
+    @Test fun catalogKeepsTitlesAlignedWhenThumbnailsAreMissingOrBroken() {
+        launch()
+        icon("Справочник")
+        await(hasText("Монстера"))
+        activity.onActivity {
+            val vm = androidx.lifecycle.ViewModelProvider(it)[GardenModel::class.java]
+            val broken = File(app.cacheDir, "missing-thumbnail.webp").toURI().toString()
+            vm.rememberSpecies(Species("aloe_vera", "Алоэ вера", "Aloe vera", complete = true))
+            vm.rememberSpecies(Species("aloe_arborescens", "Алоэ древовидное", "Aloe arborescens", complete = true))
+            vm.rememberSpecies(Species("aloe_ferox", "Алоэ устрашающее", "Aloe ferox", photoUrl = broken, complete = true))
+        }
+        click("Просмотренные")
+        // Other cached profiles may also lack a thumbnail on a subsequent run.
+        fun placeholder(name: String) = hasTestTag("catalog-placeholder") and
+            hasAnyAncestor(hasClickAction() and hasAnyDescendant(hasText(name)))
+        for (name in listOf("Алоэ древовидное", "Алоэ устрашающее")) {
+            val matcher = placeholder(name)
+            compose.waitUntil(10_000) { compose.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(matcher, useUnmergedTree = true).assertWidthIsEqualTo(64.dp).assertHeightIsEqualTo(64.dp)
+        }
+        compose.onNode(placeholder("Алоэ вера"), useUnmergedTree = true).assertDoesNotExist()
+        fun titleLeft(name: String) = compose.onNode(hasText(name) and hasAnyAncestor(hasClickAction()),
+            useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+        val left = titleLeft("Алоэ вера")
+        assertEquals(left, titleLeft("Алоэ древовидное"), 1f)
+        assertEquals(left, titleLeft("Алоэ устрашающее"), 1f)
+    }
+
     @Test fun catalogSkeletonIsAccessibleUntilResultsReplaceIt() {
         launch()
         click("Добавить растение")
@@ -554,7 +611,7 @@ class PlantsTest {
         val result = hasText("Алоэ вера") and hasClickAction()
         await(result)
         compose.onNode(result).performClick()
-        await(hasText("Когда поливать"))
+        await(hasText("Полив"))
         // The expanded layout keeps the article next to the list.
         if (compose.onAllNodesWithContentDescription("Настройки").fetchSemanticsNodes().isEmpty()) icon("Назад")
         icon("Настройки")
@@ -639,5 +696,156 @@ class PlantsTest {
         save()
         await(hasContentDescription("Изменить растение"))
         assertEquals(target, app.store.read().plants.single().check)
+    }
+
+    private class TestTranslation : TranslationEngine {
+        val networks = mutableListOf<Boolean>()
+        val inputs = mutableListOf<String>()
+        var wifiUnavailable = false
+        override suspend fun prepare(metered: Boolean) {
+            networks += metered
+            if (!metered && wifiUnavailable) throw java.io.IOException()
+        }
+
+        override suspend fun translate(text: String, toEnglish: Boolean): String {
+            inputs += text
+            return when {
+                toEnglish && text == "Шиповник" -> "Rose"
+                !toEnglish && text == "Dog rose" -> "Шиповник собачий"
+                !toEnglish && text == "Water regularly" -> "Поливайте регулярно"
+                else -> throw java.io.IOException()
+            }
+        }
+        override fun close() = Unit
+    }
+
+    @Test fun russianSearchKeepsInputAndTranslatesResultsOnDevice() {
+        val engine = TestTranslation()
+        app.engine = engine
+        launch()
+        click("Добавить растение")
+        compose.onNode(hasSetTextAction()).performTextInput("Шиповник")
+        await(hasText("Шиповник собачий"))
+        compose.onNode(hasSetTextAction()).assertTextContains("Шиповник")
+        compose.onNode(hasSetTextAction()).performTextReplacement("Ш")
+        await(hasText("Введите хотя бы две буквы"))
+        compose.onNodeWithText("Не удалось перевести запрос", substring = true).assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).performTextReplacement("Шиповник")
+        await(hasText("Шиповник собачий"))
+        compose.onNode(hasText("Шиповник собачий") and hasText("Rosa canina")).performClick()
+        await(hasText("Поливайте регулярно"))
+        compose.onNodeWithText("Показать оригинал").performScrollTo().performClick()
+        await(hasText("Water regularly"))
+        compose.onNodeWithText("Dog rose").assertExists()
+        assertEquals(listOf(false), engine.networks)
+        assertFalse("Rosa canina" in engine.inputs)
+    }
+
+    @Test fun noModelDoesNotBlockSearchAndMobileDownloadNeedsTap() {
+        val engine = TestTranslation().apply { wifiUnavailable = true }
+        app.engine = engine
+        launch()
+        icon("Справочник")
+        compose.onNode(hasSetTextAction()).performTextInput("Шиповник")
+        compose.onNode(hasSetTextAction()).performImeAction()
+        await(hasText("Монстера"))
+        await(hasText("Перевести через любую сеть"))
+        assertTrue(engine.networks.isNotEmpty() && engine.networks.none { it })
+        click("Перевести через любую сеть")
+        await(hasText("Шиповник собачий"))
+        assertEquals(true, engine.networks.last())
+    }
+
+    @Test fun modelFailureRetainsOriginalAndCachesBothDirections() = runBlocking {
+        val engine = TestTranslation()
+        val service = GuideTranslator(true, engine)
+        assertNull(service.english("Шиповник"))
+        service.prepare(false)
+        repeat(2) {
+            assertEquals("Rose", service.english("Шиповник"))
+            assertEquals("Шиповник собачий", service.russian("Dog rose", "Rosa canina"))
+        }
+        assertNull(service.english("Rosa canina"))
+        assertEquals("Rosa canina", service.russian("Rosa canina", "Rosa canina"))
+        assertEquals(listOf("Шиповник", "Dog rose"), engine.inputs)
+        assertEquals("Unavailable", service.russian("Unavailable", ""))
+        assertNull(service.english("Ошибка"))
+        service.close()
+    }
+
+    @Test fun translatedQuerySurvivesTaxonFailureAndNeverRelabelsAnotherSpecies() = runBlocking {
+        val calls = mutableListOf<String>()
+        val api = PlantDirectory(File(app.cacheDir, "translated-" + System.nanoTime()), { url ->
+            calls.add(url)
+            when {
+                "inaturalist.org" in url -> throw java.io.IOException()
+                "q=rose" in url -> exampleResponse(url)
+                else -> error("Unexpected query")
+            }
+        })
+        val species = api.search("Шиповник", english = "The rose").data.items.single()
+        assertEquals("rosa_canina", species.id)
+        assertEquals("Dog rose", species.name)
+        assertEquals(2, calls.size)
+        val uncertain = PlantDirectory(File(app.cacheDir, "ambiguous-" + System.nanoTime()), { url ->
+            if ("inaturalist.org" in url) exampleResponse(url) else """{"content":[],"totalPages":0}"""
+        })
+        assertTrue(uncertain.search("Неизвестный вид", english = "Unknown").data.items.isEmpty())
+    }
+
+    @Test fun cancellingSearchStopsThePreviousRequest() = runBlocking {
+        val pending = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
+        val api = PlantDirectory(File(app.cacheDir, "cancel-" + System.nanoTime()), { url ->
+            if ("/catalog?" in url && "q=old" in url) {
+                pending.complete(Unit)
+                try { awaitCancellation() } finally { stopped.complete(Unit) }
+            }
+            exampleResponse(url)
+        })
+        val old = async { api.search("old") }
+        pending.await()
+        old.cancelAndJoin()
+        assertTrue(stopped.isCompleted)
+        assertEquals("aloe_vera", api.search("aloe").data.items.single().id)
+    }
+
+    @Test fun knownBotanicalMatchIsRetainedWhenEnglishTranslationMisses() = runBlocking {
+        val api = PlantDirectory(File(app.cacheDir, "fallback-" + System.nanoTime()), { url ->
+            if ("q=nothing" in url) """{"content":[],"totalPages":0}""" else exampleResponse(url)
+        })
+        val species = api.search("Алоэ", english = "nothing").data.items.single()
+        assertEquals("aloe_vera", species.id)
+        assertEquals("Алоэ вера", species.name)
+        assertEquals("Aloe vera", species.latin)
+    }
+
+    @Test fun undoingSecondCarePreservesFirstInEitherOrder() {
+        val today = LocalDate.now()
+        val original = Plant(name = "Пилея", feed = today)
+        launch(Garden(plants = listOf(original), prompted = true))
+        fun care(label: String, action: String) {
+            compose.onNode(hasText("Пилея") and hasText(label)).performClick()
+            compose.onNodeWithText(action).performScrollTo().performClick()
+            await(hasText("Отменить"))
+        }
+        care("Подкормка", "Напомнить завтра")
+        val afterFood = app.store.read().plants.single()
+        assertEquals(today, afterFood.check)
+        care("Проверить грунт", "Ещё влажно")
+        assertNull(app.store.read().plants.single().lastWater)
+        click("Отменить")
+        await(hasText("Нужен уход"))
+        assertEquals(afterFood, app.store.read().plants.single())
+
+        activity.close()
+        launch(Garden(plants = listOf(original), prompted = true))
+        care("Проверить грунт", "Полив выполнен")
+        val afterWater = app.store.read().plants.single()
+        assertEquals(today, afterWater.feed)
+        care("Подкормка", "Подкормка выполнена")
+        click("Отменить")
+        await(hasText("Нужен уход"))
+        assertEquals(afterWater, app.store.read().plants.single())
     }
 }

@@ -14,14 +14,16 @@ data class Species(
     val latin: String = "",
     val aliases: String = "",
     val lightGroup: String = "",
-    val light: String = "",
-    val water: String = "",
     val tip: String = "",
     val days: Int? = null,
     val photoUrl: String? = null,
     val complete: Boolean = false,
+    val sourceName: String = name,
+    val autoName: Boolean = false,
+    val conditions: List<Pair<String, String>> = emptyList(),
+    val interval: String = "",
 ) {
-    private val keywords = "$name $latin $aliases".normalize()
+    private val keywords = "$name $sourceName $latin $aliases".normalize()
     fun matches(query: String, group: String = "") =
         (group.isEmpty() || group == lightGroup) && query.trim().normalize().split(" ").all(keywords::contains)
 }
